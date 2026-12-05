@@ -19,6 +19,8 @@ const defaultSetting: LX.AppSetting = {
   'tv.pactAccepted': false,
   // 平台渠道勾选：只让勾选的平台参与搜索与音乐馆（默认全开，保持原有行为）
   'tv.enabledPlatforms': ['tx', 'wy', 'kg', 'kw', 'mg'],
+  // 主题配色方案（默认极光 = 原有配色，老用户升级视觉无变化）
+  'tv.themeColor': 'aurora',
   'common.sourceNameType': 'alias',
   'common.shareType': 'system',
   'common.isAgreePact': false,
