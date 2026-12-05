@@ -5,7 +5,7 @@
  * 当前行被已唱行垫到区域中部垂直居中，上方能看到 1-2 句唱过的歌词。
  * 行过滤复用 lyricFilter.isDisplayLyric（剔除元数据/版权/宣传杂行）。
  */
-import { isDisplayLyric } from './lyricFilter'
+import { isDisplayLyric, isTranslationLine } from './lyricFilter'
 
 export interface LyricSourceLine {
   time?: number
@@ -72,7 +72,9 @@ export const buildLyricWindow = (
     return {
       key: `${index}_${item.text}`,
       text: item.text.trim(),
-      translation: item.extendedLyrics.find(isDisplayLyric)?.trim() ?? '',
+      // v1.9.34：译文用宽松过滤（isTranslationLine）。
+      // 原来套 isDisplayLyric 会吞掉含 '-' / 'xx:yy' 的译文句子，表现为「译文偶尔断一句」。
+      translation: (item.extendedLyrics.find(isTranslationLine) ?? item.extendedLyrics[0])?.trim() ?? '',
       active: index === activeDisplayLine?.index,
       distance: Math.min(Math.abs(index - activeIndex), 3),
       timeMs: typeof item.time === 'number' ? item.time : undefined,
