@@ -39,10 +39,14 @@ export type TVPreferenceKey =
   | 'tv.startupTab'
   | 'tv.rememberLastSource'
   | 'tv.autoCheckUpdate'
+  // v1.9.33 新增：平台渠道勾选 + 歌词翻译/罗马音（复用洛雪原有的 player.* 键，零迁移成本）
+  | 'tv.enabledPlatforms'
+  | 'player.isShowLyricTranslation'
+  | 'player.isShowLyricRoma'
 
 export interface TVPreferenceItem {
   key: TVPreferenceKey
-  kind?: 'switch' | 'themeMode' | 'startupTab' | 'fullscreenLyricSize'
+  kind?: 'switch' | 'themeMode' | 'startupTab' | 'fullscreenLyricSize' | 'platformPicker'
   title: string
   desc: string
   onLabel?: string
@@ -126,7 +130,57 @@ export const TV_PREFERENCE_GROUPS: TVPreferenceGroup[] = [
       },
     ],
   },
+  {
+    id: 'platform_lyric',
+    title: '平台与歌词',
+    subtitle: '控制参与搜索与音乐馆的平台渠道，以及歌词译文/罗马音显示',
+    items: [
+      {
+        key: 'tv.enabledPlatforms',
+        kind: 'platformPicker',
+        title: '平台渠道',
+        desc: '只有勾选的平台会出现在搜索结果与音乐馆（排行榜 / 歌手 / 分类歌单）中，默认五个全开',
+      },
+      {
+        key: 'player.isShowLyricTranslation',
+        title: '歌词翻译',
+        desc: '开启后外语歌在每句歌词下方显示中文译文（需要平台提供翻译歌词，QQ 音乐多数歌曲不提供）',
+        onLabel: '已开启',
+        offLabel: '已关闭',
+      },
+      {
+        key: 'player.isShowLyricRoma',
+        title: '罗马音',
+        desc: '开启后日韩歌曲在歌词下方额外显示罗马音注音',
+        onLabel: '已开启',
+        offLabel: '已关闭',
+      },
+    ],
+  },
 ]
+
+/** 平台渠道候选（顺序即展示顺序，也对应设置里的勾选项） */
+export const TV_PLATFORM_OPTIONS: ReadonlyArray<{ id: 'tx' | 'wy' | 'kg' | 'kw' | 'mg', label: string }> = [
+  { id: 'tx', label: 'QQ音乐' },
+  { id: 'wy', label: '网易云' },
+  { id: 'kg', label: '酷狗' },
+  { id: 'kw', label: '酷我' },
+  { id: 'mg', label: '咪咕' },
+]
+
+export type TVPlatformId = 'tx' | 'wy' | 'kg' | 'kw' | 'mg'
+
+/** 规范化平台勾选值：过滤非法项；全不选时回退为全开，避免音乐馆/搜索无内容可用 */
+export const resolveTVEnabledPlatforms = (raw?: unknown): TVPlatformId[] => {
+  const all = TV_PLATFORM_OPTIONS.map(opt => opt.id)
+  if (!Array.isArray(raw)) return [...all]
+  const picked = all.filter(id => (raw as string[]).includes(id))
+  return picked.length ? picked : [...all]
+}
+
+/** 判断某平台是否被勾选（供搜索过滤与音乐馆标签使用） */
+export const isPlatformEnabled = (platform: string, enabled: readonly TVPlatformId[]): boolean =>
+  enabled.includes(platform as TVPlatformId)
 
 const DEFAULT_PLATFORM_LABELS: Record<string, string> = {
   kw: 'KW',
