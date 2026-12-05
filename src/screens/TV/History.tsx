@@ -19,6 +19,7 @@ import {
   type BoardMeta,
 } from '@/core/boardCovers'
 import { getList as getSonglistList, getTags as getSonglistTags } from '@/core/songlist'
+import { useSettingValue } from '@/store/setting/hook'
 import {
   getTVSingersPage,
   isTVSingerFollowed,
@@ -40,6 +41,7 @@ import { getData, saveData } from '@/plugins/storage'
 import { tvColors, tvFont, tvSize } from '@/theme/tv'
 import { useTVTheme } from '@/theme/tvTheme'
 import { dot, tvText } from './labels'
+import { resolveTVEnabledPlatforms } from './tvPreferences'
 import { createTVTabs, getSourceName } from './utils'
 import type { TVTabPanelProps } from './tvTabShell'
 
@@ -66,6 +68,27 @@ const SINGER_FILTERS: SingerFilterConfig[] = [
   { id: 'female', label: '女歌手', area: 'all', gender: 'female' },
   { id: 'group', label: '组合', area: 'all', gender: 'group' },
 ]
+
+/** 榜单列表的模块级短缓存（性能修复 v1.9.33）：5 分钟内不重复请求，切页回来秒开 */
+const BOARD_LIST_TTL = 5 * 60_000
+const boardListCache = new Map<string, { at: number, list: any[] }>()
+
+const readBoardListCache = (source: string): any[] | null => {
+  const hit = boardListCache.get(source)
+  if (!hit) return null
+  if (Date.now() - hit.at > BOARD_LIST_TTL) {
+    boardListCache.delete(source)
+    return null
+  }
+  return hit.list
+}
+
+const writeBoardListCache = (source: string, list: any[]) => {
+  boardListCache.set(source, { at: Date.now(), list })
+}
+
+/** 清空榜单缓存（下拉刷新 / 手动重载时调用） */
+export const clearBoardListCache = () => { boardListCache.clear() }
 
 // 图 1 同款官方榜主题色板（深调高对比度，确保无封面时白字清晰可读 ≥ 4.5:1）
 const BOARD_CARD_TINTS = [
@@ -114,9 +137,21 @@ function TVHistory({
   const [hallTab, setHallTab] = useState<MusicHallTab>(() => lastHallTabCache)
 
   // 平台源选择（09-22 老板需求：记住上次选的源，首页推荐架联动跟随）
-  const sourceOptions = useMemo(() => searchMusicState.sources.filter(s => s !== 'all'), [])
+  // v1.9.33：再叠加「平台渠道勾选」过滤——只显示用户在偏好里勾选的平台。
+  // 若当前选中的源已被取消勾选，自动回退到第一个可用源，避免子页空白。
+  const enabledPlatformsRaw = useSettingValue('tv.enabledPlatforms')
+  const enabledPlatforms = useMemo(() => resolveTVEnabledPlatforms(enabledPlatformsRaw), [enabledPlatformsRaw])
+  const sourceOptions = useMemo(
+    () => searchMusicState.sources.filter(s => s !== 'all' && enabledPlatforms.includes(s as any)),
+    [enabledPlatforms],
+  )
   const sourceTabs = useMemo(() => sourceOptions.map(s => ({ id: s, label: getSourceName(s) ?? s })), [sourceOptions])
   const [sourceSel, setSourceSel] = useState<string>(leaderboardState.sources[0] ?? 'kw')
+  // 勾选变化导致当前源不可用时，落回第一个可用平台
+  useEffect(() => {
+    if (!sourceOptions.length) return
+    if (!sourceOptions.includes(sourceSel as typeof sourceOptions[number])) setSourceSel(sourceOptions[0])
+  }, [sourceOptions, sourceSel])
   const boardSource = sourceSel as LX.OnlineSource
 
   // ── Tab 1: 排行 ──────────────────────────────────────────────────────────
@@ -276,9 +311,20 @@ function TVHistory({
   useEffect(() => {
     let alive = true
     const load = async() => {
+      // 性能修复（v1.9.33）：榜单列表做 5 分钟模块级缓存。
+      // 原来每次进入音乐馆都重新请求，配合「切走即卸载」表现为卡住等加载。
+      if (boardSource) {
+        const cached = readBoardListCache(boardSource)
+        if (cached) {
+          setBoardsState({ source: boardSource, list: [...cached] })
+          setBoardLoadingText(cached.length ? '' : tvText.noAvailableCharts)
+          return
+        }
+      }
       try {
         const result = boardSource ? await getBoardsList(boardSource) : []
         if (!alive) return
+        if (boardSource) writeBoardListCache(boardSource, result)
         setBoardsState({ source: boardSource, list: [...result] })
         setBoardLoadingText(result.length ? '' : tvText.noAvailableCharts)
         // 单容器方案 C（embedded）禁止异步加载完后强抢顶栏焦点；独立屏模式保留首焦兼容
