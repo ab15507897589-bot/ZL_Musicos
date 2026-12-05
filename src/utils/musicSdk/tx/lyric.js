@@ -15,7 +15,9 @@ export default {
       if (body.code != 0 || !body.lyric) return Promise.reject(new Error('Get lyric failed'))
       return {
         lyric: decodeName(b64DecodeUnicode(body.lyric)),
-        tlyric: decodeName(b64DecodeUnicode(body.trans)),
+        // 修复：QQ 音乐多数歌曲不返回 trans 字段，直接 b64DecodeUnicode(undefined) 会抛错，
+        // 导致整首歌歌词取用失败。缺失时按空译文处理。
+        tlyric: body.trans ? decodeName(b64DecodeUnicode(body.trans)) : '',
       }
     })
     return requestObj
