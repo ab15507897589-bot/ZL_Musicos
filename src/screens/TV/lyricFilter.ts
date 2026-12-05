@@ -21,3 +21,18 @@ export const isDisplayLyric = (text?: string | null) => {
   if (/^[^-–—·]{1,40}\s*[-–—]\s*[^-–—]{1,30}$/.test(value)) return false
   return true
 }
+
+/**
+ * 译文行的过滤（v1.9.34）。
+ *
+ * 为什么不能复用 isDisplayLyric：上面的规则会干掉形如 `A - B`、`xx:yy`
+ * 以及含「版权/翻唱」的整句——那是为**原文**剔元数据设计的。
+ * 日韩歌词的译文里含破折号或冒号的句子很常见，用同一条规则会把真译文静默吞掉，
+ * 表现为「译文偶尔断一句」。译文只需剔除空白与纯符号。
+ */
+export const isTranslationLine = (text?: string | null) => {
+  const value = text?.trim()
+  if (!value) return false
+  if (/^[-–—_~·\s.]+$/.test(value)) return false
+  return true
+}
