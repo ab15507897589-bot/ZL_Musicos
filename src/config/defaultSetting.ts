@@ -17,6 +17,8 @@ const defaultSetting: LX.AppSetting = {
   'tv.ignoredUpdateVersion': '',
   'tv.startupTab': 'home',
   'tv.pactAccepted': false,
+  // 平台渠道勾选：只让勾选的平台参与搜索与音乐馆（默认全开，保持原有行为）
+  'tv.enabledPlatforms': ['tx', 'wy', 'kg', 'kw', 'mg'],
   'common.sourceNameType': 'alias',
   'common.shareType': 'system',
   'common.isAgreePact': false,
