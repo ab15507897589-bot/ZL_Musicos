@@ -97,6 +97,11 @@ declare global {
       'tv.enabledPlatforms': Array<'tx' | 'wy' | 'kg' | 'kw' | 'mg'>
 
       /**
+       * 主题配色方案（与深色/浅色叠加生效，默认极光）
+       */
+      'tv.themeColor': 'aurora' | 'walkman' | 'sakura' | 'ocean' | 'amber'
+
+      /**
        * 音源名称类型，原名、别名
        */
       'common.sourceNameType': 'alias' | 'real'
