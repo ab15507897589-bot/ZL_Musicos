@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { FlatList, Pressable, Text, View, type TextStyle, type ViewStyle } from 'react-native'
 import { onTVRemoteEvent, setImePassthrough } from '@/utils/nativeModules/utils'
 import { isActiveTVFocusScope, setTVDialogActive } from './tvFocusManager'
@@ -72,6 +72,12 @@ const TVPlayerQueueDrawer = ({
   const viewportHRef = useRef(0)
   const openedAtRef = useRef(0)
 
+  // 滚动节流（v1.9.33）：长按方向键时 scrollRowIntoView 会被高频调用，
+  // 每次都启动一次 scrollToOffset(animated) 会不断打断上一条动画并抢占主线程。
+  // 150ms 内只执行最后一次，且改为 animated:false 一次到位。
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingScrollIdxRef = useRef(0)
+
   const scrollRowIntoView = (targetIndex: number, animated = true) => {
     const scroller = listRef.current
     const viewport = viewportHRef.current
@@ -80,12 +86,32 @@ const TVPlayerQueueDrawer = ({
     const top = targetIndex * ROW_STRIDE
     const bottom = top + ROW_HEIGHT
     const y = scrollYRef.current
-    if (bottom > y + viewport - margin) {
-      scroller.scrollToOffset({ offset: Math.max(0, bottom - viewport + margin), animated })
-    } else if (top < y + margin) {
-      scroller.scrollToOffset({ offset: Math.max(0, top - margin), animated })
-    }
+    // 目标已在可视区内：无需滚动，也无需排队
+    if (bottom <= y + viewport - margin && top >= y + margin) return
+
+    pendingScrollIdxRef.current = targetIndex
+    if (scrollTimerRef.current) return
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null
+      const idx = pendingScrollIdxRef.current
+      const t = idx * ROW_STRIDE
+      const b = t + ROW_HEIGHT
+      const curY = scrollYRef.current
+      const vp = viewportHRef.current
+      if (!listRef.current || vp <= 0) return
+      if (b > curY + vp - margin) {
+        listRef.current.scrollToOffset({ offset: Math.max(0, b - vp + margin), animated: false })
+      } else if (t < curY + margin) {
+        listRef.current.scrollToOffset({ offset: Math.max(0, t - margin), animated: false })
+      }
+    }, 150)
   }
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
+    }
+  }, [])
 
   // 删除或清空歌曲后列表变短时收口焦点索引，防止越界悬空
   useEffect(() => {
@@ -277,6 +303,62 @@ const TVPlayerQueueDrawer = ({
     }
   }, [componentId, visible])
 
+  // 行渲染抽成 useCallback（v1.9.33）：原来内联箭头函数每次父组件重渲染都会生成
+  // 新的 onPress/onLongPress 闭包，使行组件无法复用，189 首时长按连发极慢。
+  // 依赖只保留真正影响行外观的三项；callbacks 通过 ref 读取，不进入依赖。
+  const renderQueueRow = useCallback(({ item, index }: { item: LX.Music.MusicInfo, index: number }) => {
+    const focused = zone === 'list' && rowIdx === index
+    const isPlaying = !!currentMusicId && item.id === currentMusicId
+    const titleColor = focused
+      ? palette.focusSurfaceText
+      : (isPlaying ? palette.accentText : palette.text)
+    const subColor = focused ? palette.focusSurfaceSubtext : palette.subtext
+    const metaColor = focused
+      ? palette.focusSurfaceSubtext
+      : (isPlaying ? palette.accentText : palette.dimText)
+    return (
+      <Pressable
+        onPress={() => { callbacksRef.current.onPlayIndex(index) }}
+        onLongPress={() => { callbacksRef.current.onManageItem(item, index) }}
+        style={[
+          styles.row,
+          { backgroundColor: palette.cardBg, borderColor: 'transparent' },
+          isPlaying ? { backgroundColor: palette.accentBg, borderColor: palette.accentBorder } : null,
+          focused ? { backgroundColor: palette.focusSurfaceBg, borderColor: palette.focusSurfaceBorder } : null,
+        ]}
+      >
+        <View style={styles.indexCol}>
+          <Text
+            style={[
+              styles.indexText,
+              { color: focused ? palette.focusSurfaceAccent : (isPlaying ? palette.accentText : palette.dimText) },
+              isPlaying || focused ? styles.indexTextBold : null,
+            ]}
+            numberOfLines={1}
+          >
+            {isPlaying ? '▶' : String(index + 1).padStart(2, '0')}
+          </Text>
+        </View>
+        <View style={styles.infoCol}>
+          <TVText
+            variant="body"
+            color={titleColor}
+            style={[styles.songTitle, isPlaying || focused ? styles.songTitleBold : null]}
+            numberOfLines={1}
+          >
+            {item.name || '未知歌曲'}
+          </TVText>
+          <TVText variant="caption" color={subColor} style={styles.songSub} numberOfLines={1}>
+            {getMusicSubtitle(item)}
+          </TVText>
+        </View>
+        <Text style={[styles.metaText, { color: metaColor }]} numberOfLines={1}>
+          {isPlaying ? '播放中' : (item.interval ? item.interval : getSourceName(item.source))}
+        </Text>
+      </Pressable>
+    )
+  }, [zone, rowIdx, currentMusicId, palette])
+
   if (!visible) return null
 
   const hasItems = queue.length > 0
@@ -374,65 +456,23 @@ const TVPlayerQueueDrawer = ({
             scrollEventThrottle={16}
             onScroll={event => { scrollYRef.current = event.nativeEvent.contentOffset.y }}
             contentContainerStyle={styles.listContent}
+            // 性能修复（v1.9.33）：行高亮依赖 rowIdx，必须保留在 extraData 里让其刷新；
+            // 真正的瓶颈是 removeClippedSubviews 缺省关闭 → 189 首都常驻内存渲染，
+            // 配合没有虚拟化参数，长按连发时每帧都要处理全部行。
+            // 下面补齐虚拟化参数 + renderItem 抽成 useCallback，把开销压到视口附近。
             extraData={`${zone}_${rowIdx}_${currentMusicId ?? ''}`}
+            removeClippedSubviews
+            initialNumToRender={10}
+            maxToRenderPerBatch={6}
+            windowSize={7}
+            updateCellsBatchingPeriod={50}
             ListEmptyComponent={(
               <View style={styles.emptyBox}>
                 <TVText variant="body" color={palette.subtext}>当前播放列表为空</TVText>
                 <TVText variant="caption" color={palette.dimText}>去推荐、音乐馆或搜索页挑首歌开始播放吧</TVText>
               </View>
             )}
-            renderItem={({ item, index }) => {
-              const focused = zone === 'list' && rowIdx === index
-              const isPlaying = !!currentMusicId && item.id === currentMusicId
-              const titleColor = focused
-                ? palette.focusSurfaceText
-                : (isPlaying ? palette.accentText : palette.text)
-              const subColor = focused ? palette.focusSurfaceSubtext : palette.subtext
-              const metaColor = focused
-                ? palette.focusSurfaceSubtext
-                : (isPlaying ? palette.accentText : palette.dimText)
-              return (
-                <Pressable
-                  onPress={() => { onPlayIndex(index) }}
-                  onLongPress={() => { onManageItem(item, index) }}
-                  style={[
-                    styles.row,
-                    { backgroundColor: palette.cardBg, borderColor: 'transparent' },
-                    isPlaying ? { backgroundColor: palette.accentBg, borderColor: palette.accentBorder } : null,
-                    focused ? { backgroundColor: palette.focusSurfaceBg, borderColor: palette.focusSurfaceBorder } : null,
-                  ]}
-                >
-                  <View style={styles.indexCol}>
-                    <Text
-                      style={[
-                        styles.indexText,
-                        { color: focused ? palette.focusSurfaceAccent : (isPlaying ? palette.accentText : palette.dimText) },
-                        isPlaying || focused ? styles.indexTextBold : null,
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {isPlaying ? '▶' : String(index + 1).padStart(2, '0')}
-                    </Text>
-                  </View>
-                  <View style={styles.infoCol}>
-                    <TVText
-                      variant="body"
-                      color={titleColor}
-                      style={[styles.songTitle, isPlaying || focused ? styles.songTitleBold : null]}
-                      numberOfLines={1}
-                    >
-                      {item.name || '未知歌曲'}
-                    </TVText>
-                    <TVText variant="caption" color={subColor} style={styles.songSub} numberOfLines={1}>
-                      {getMusicSubtitle(item)}
-                    </TVText>
-                  </View>
-                  <Text style={[styles.metaText, { color: metaColor }]} numberOfLines={1}>
-                    {isPlaying ? '播放中' : (item.interval ? item.interval : getSourceName(item.source))}
-                  </Text>
-                </Pressable>
-              )
-            }}
+            renderItem={renderQueueRow}
           />
         </View>
       </View>
