@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ComponentRef } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type ComponentRef } from 'react'
 import { FlatList, View, findNodeHandle, type TextStyle, type ViewStyle } from 'react-native'
 import TVAppleScaffold from '@/components/TV/TVAppleScaffold'
 import TVSubPageHeader from '@/components/TV/TVSubPageHeader'
@@ -15,6 +15,7 @@ import { useMyList } from '@/store/list/hook'
 import listState from '@/store/list/state'
 import { useSettingValue } from '@/store/setting/hook'
 import { playList } from '@/core/player/player'
+import { addListMusics } from '@/core/list'
 import { LIST_IDS, MUSIC_TOGGLE_MODE_LIST } from '@/config/constant'
 import { pushTVPlayerScreen } from '@/navigation/navigation'
 import { updateSetting } from '@/core/common'
@@ -48,6 +49,7 @@ function TVQueue({ componentId }: { componentId: string }) {
   const playModeFocus = useTVFocusRef()
   const clearFocus = useTVFocusRef()
   const addAllFocus = useTVFocusRef()
+  const loveAllFocus = useTVFocusRef()
   const firstQueueFocus = useTVFocusRef()
   const headerBackRef = useRef<FocusNode>(null)
   const tabRefresh = useTVFocusRefresh()
@@ -113,10 +115,31 @@ function TVQueue({ componentId }: { componentId: string }) {
     if (freshNode || needSyncFirst) tabRefresh()
   }
 
+  // 焦点滚动节流：连续按方向键时 150ms 内只执行最后一次滚动。
+  // 原实现每次 onFocus 都调用 scrollToOffset({animated:true})，长列表连续移动会
+  // 动画互相打断并抢占 UI 线程，是队列页「卡」的主要来源之一。
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingIndexRef = useRef<number>(0)
+
   const handleQueueFocus = (index: number) => {
     setSelectedIndex(index)
-    listRef.current?.scrollToOffset({ offset: index === 0 ? 0 : Math.max(0, index * ITEM_SIZE - ITEM_SIZE), animated: true })
+    pendingIndexRef.current = index
+    if (scrollTimerRef.current) return
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null
+      const target = pendingIndexRef.current
+      listRef.current?.scrollToOffset({
+        offset: target === 0 ? 0 : Math.max(0, target * ITEM_SIZE - ITEM_SIZE),
+        animated: false,
+      })
+    }, 150)
   }
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
+    }
+  }, [])
 
   const handlePlayNow = async(index: number) => {
     const item = fetchedMusicList[index]
@@ -133,6 +156,12 @@ function TVQueue({ componentId }: { componentId: string }) {
     openClearQueueConfirm(fetchedMusicList.length)
   }
 
+  // 一键把整个播放列表收进「我的收藏」（批量收藏）
+  const handleLoveAll = useCallback(async() => {
+    if (!fetchedMusicList.length) return
+    await addListMusics(LIST_IDS.LOVE, fetchedMusicList, 'top')
+  }, [fetchedMusicList])
+
   const handleCyclePlayMode = () => {
     const currentIndex = MUSIC_TOGGLE_MODE_LIST.indexOf(playMode)
     const nextIndex = (currentIndex + 1) % MUSIC_TOGGLE_MODE_LIST.length
@@ -145,7 +174,7 @@ function TVQueue({ componentId }: { componentId: string }) {
   // 显示出来用户才能确认「我现在放的到底是不是我那张歌单」。
   const myLists = useMyList()
   const queueSourceName = myLists.find(l => l.id === listState.tempListMeta.id)?.name
-  const queueHint = `${queueSourceName ? `${tvText.queueFromSonglist}「${queueSourceName}」 · ` : ''}OK 播放歌曲 · 长按 OK 加入歌单/删除`
+  const queueHint = `${queueSourceName ? `${tvText.queueFromSonglist}「${queueSourceName}」 · ` : ''}OK 播放歌曲 · 长按 OK 下一首播放/加入歌单/删除`
 
   useTVRemoteActions({
     playPause: () => {
@@ -160,6 +189,7 @@ function TVQueue({ componentId }: { componentId: string }) {
   const palette = useTVTheme()
   const playModeHandle = playModeFocus.getNodeHandle() ?? undefined
   const addAllHandle = addAllFocus.getNodeHandle() ?? undefined
+  const loveAllHandle = loveAllFocus.getNodeHandle() ?? undefined
   const clearHandle = clearFocus.getNodeHandle() ?? undefined
   const hasQueueItems = fetchedMusicList.length > 0
   const firstQueueHandle = hasQueueItems ? (firstQueueFocus.getNodeHandle() ?? undefined) : undefined
@@ -184,8 +214,9 @@ function TVQueue({ componentId }: { componentId: string }) {
             </View>
             <View style={styles.actions}>
               <TVButton ref={playModeFocus.ref as any} label={`模式: ${playModeLabel}`} tone="dark" onPress={handleCyclePlayMode} hasTVPreferredFocus nextFocusUp={headerBackHandle ?? playModeHandle} nextFocusLeft={playModeHandle} nextFocusRight={addAllHandle ?? playModeHandle} nextFocusDown={hasQueueItems ? firstQueueHandle : playModeHandle} />
-              <TVButton ref={addAllFocus.ref as any} label="全部加入歌单" tone={fetchedMusicList.length ? 'ghost' : 'dark'} onPress={() => { void openSonglistPicker(fetchedMusicList, `播放列表全部 ${fetchedMusicList.length} 首`) }} nextFocusUp={headerBackHandle ?? addAllHandle} nextFocusLeft={playModeHandle ?? addAllHandle} nextFocusRight={clearHandle ?? addAllHandle} nextFocusDown={hasQueueItems ? firstQueueHandle : addAllHandle} />
-              <TVButton ref={clearFocus.ref as any} label={tvText.clearList} tone={fetchedMusicList.length ? 'ghost' : 'dark'} onPress={handleClear} nextFocusUp={headerBackHandle ?? clearHandle} nextFocusLeft={addAllHandle ?? clearHandle} nextFocusRight={clearHandle} nextFocusDown={hasQueueItems ? firstQueueHandle : clearHandle} />
+              <TVButton ref={addAllFocus.ref as any} label="全部加入歌单" tone={fetchedMusicList.length ? 'ghost' : 'dark'} onPress={() => { void openSonglistPicker(fetchedMusicList, `播放列表全部 ${fetchedMusicList.length} 首`) }} nextFocusUp={headerBackHandle ?? addAllHandle} nextFocusLeft={playModeHandle ?? addAllHandle} nextFocusRight={loveAllHandle ?? addAllHandle} nextFocusDown={hasQueueItems ? firstQueueHandle : addAllHandle} />
+              <TVButton ref={loveAllFocus.ref as any} label={`全部收藏(${fetchedMusicList.length})`} tone={fetchedMusicList.length ? 'ghost' : 'dark'} onPress={handleLoveAll} nextFocusUp={headerBackHandle ?? loveAllHandle} nextFocusLeft={addAllHandle ?? loveAllHandle} nextFocusRight={clearHandle ?? loveAllHandle} nextFocusDown={hasQueueItems ? firstQueueHandle : loveAllHandle} />
+              <TVButton ref={clearFocus.ref as any} label={tvText.clearList} tone={fetchedMusicList.length ? 'ghost' : 'dark'} onPress={handleClear} nextFocusUp={headerBackHandle ?? clearHandle} nextFocusLeft={loveAllHandle ?? clearHandle} nextFocusRight={clearHandle} nextFocusDown={hasQueueItems ? firstQueueHandle : clearHandle} />
             </View>
           </View>
           <FlatList
@@ -194,7 +225,11 @@ function TVQueue({ componentId }: { componentId: string }) {
             showsVerticalScrollIndicator={false}
             keyExtractor={getQueueItemKey}
             getItemLayout={(_, index) => ({ length: ITEM_SIZE, offset: ITEM_SIZE * index, index })}
-            removeClippedSubviews={false}
+            removeClippedSubviews
+            initialNumToRender={12}
+            maxToRenderPerBatch={8}
+            windowSize={7}
+            updateCellsBatchingPeriod={50}
             contentContainerStyle={styles.listContent}
             ListEmptyComponent={<TVText variant="meta">{tvText.emptyQueueHint}</TVText>}
             ListHeaderComponent={fetchedMusicList.length ? (
