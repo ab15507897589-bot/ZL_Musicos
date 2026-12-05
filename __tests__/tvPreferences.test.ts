@@ -1,10 +1,13 @@
 import { test, eq } from './harness'
 import {
   TV_FULLSCREEN_LYRIC_SIZE_OPTIONS,
+  TV_PLATFORM_OPTIONS,
   TV_PREFERENCE_GROUPS,
   TV_STARTUP_TAB_OPTIONS,
+  isPlatformEnabled,
   resolvePlayerSourceLabel,
   resolveStartupTabAction,
+  resolveTVEnabledPlatforms,
   resolveTVFullscreenLyricSize,
   resolveTVStartupApiSource,
   resolveTVStartupTab,
@@ -21,10 +24,10 @@ import {
   resolveEffectiveTVTheme,
 } from '../src/theme/tvPalette'
 
-test('偏好注册表：包含全部 9 项开关且 key 唯一无重复', () => {
+test('偏好注册表：包含全部 12 项开关且 key 唯一无重复', () => {
   const keys = TV_PREFERENCE_GROUPS.flatMap(group => group.items.map(item => item.key))
-  eq(keys.length, 9)
-  eq(new Set(keys).size, 9)
+  eq(keys.length, 12)
+  eq(new Set(keys).size, 12)
   eq(keys, [
     'tv.themeMode',
     'tv.fullscreenLyricSize',
@@ -35,7 +38,38 @@ test('偏好注册表：包含全部 9 项开关且 key 唯一无重复', () => 
     'tv.startupTab',
     'tv.rememberLastSource',
     'tv.autoCheckUpdate',
+    // v1.9.33 新增：平台渠道 + 歌词翻译/罗马音
+    'tv.enabledPlatforms',
+    'player.isShowLyricTranslation',
+    'player.isShowLyricRoma',
   ])
+})
+
+test('平台渠道勾选（v1.9.33）：默认全开、非法值过滤、全不选时回退全开', () => {
+  // 五个平台候选齐全且顺序固定
+  eq(TV_PLATFORM_OPTIONS.map(o => o.id), ['tx', 'wy', 'kg', 'kw', 'mg'])
+
+  // 默认（undefined / 非数组）→ 全部开启，保证老用户升级后搜索与音乐馆行为不变
+  eq(resolveTVEnabledPlatforms(undefined), ['tx', 'wy', 'kg', 'kw', 'mg'])
+  eq(resolveTVEnabledPlatforms(null), ['tx', 'wy', 'kg', 'kw', 'mg'])
+  eq(resolveTVEnabledPlatforms('tx'), ['tx', 'wy', 'kg', 'kw', 'mg'])
+
+  // 正常勾选：只保留合法项，顺序仍按候选表
+  eq(resolveTVEnabledPlatforms(['wy', 'tx']), ['tx', 'wy'])
+  eq(resolveTVEnabledPlatforms(['tx', 'wy', 'kg', 'kw', 'mg']), ['tx', 'wy', 'kg', 'kw', 'mg'])
+
+  // 非法项被过滤
+  eq(resolveTVEnabledPlatforms(['tx', 'bogus', 'zz']), ['tx'])
+  eq(resolveTVEnabledPlatforms(['wy', 'bogus']), ['wy'])
+
+  // 全不选 / 全是非法项 → 回退全开，避免音乐馆与搜索无内容可用
+  eq(resolveTVEnabledPlatforms([]), ['tx', 'wy', 'kg', 'kw', 'mg'])
+  eq(resolveTVEnabledPlatforms(['bogus']), ['tx', 'wy', 'kg', 'kw', 'mg'])
+
+  // isPlatformEnabled 判定
+  eq(isPlatformEnabled('tx', ['tx', 'wy']), true)
+  eq(isPlatformEnabled('kg', ['tx', 'wy']), false)
+  eq(isPlatformEnabled('all', ['tx']), false)
 })
 
 test('全屏歌词字号档位（Issue #27）：5 档步进钳位与特大/巨幕自动切 3 行窗口', () => {
