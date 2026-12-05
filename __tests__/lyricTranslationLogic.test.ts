@@ -75,15 +75,26 @@ test('翻译置信度校验（v1.9.33）：行数接近且首行时间接近才�
   eq(r2.ok, false)
   eq(r2.reason, 'first-time-offset')
 
-  // 首行时间接近但行数差 2 行（5 vs 3，40%）→ 拒绝
+  // 首行时间接近、末行也接近，只是中间句子少了几句（5 vs 3，少 40%）
+  // v1.9.34 变更：译文**偏少**方向放宽到 50%，此处应通过（旧版按双向 20% 拒绝）
+  // 注意末行必须落在同一时间点：否则会被 v1.9.34 新增的末行时间差闸拦下
+  // （那是另一条规则，见 lyricTranslationMatch.test.ts）
   const short = makeLrc([
     ['00:10.00', '甲'],
-    ['00:14.00', '乙'],
     ['00:18.00', '丙'],
+    ['00:26.00', '戊'],
   ])
   const r3 = validateTranslationMatch({ originalLrc: original, candidateTlyric: short })
-  eq(r3.ok, false)
-  eq(r3.reason, 'line-count-mismatch')
+  eq(r3.ok, true, 'v1.9.34：译文偏少 40%、末行对齐时应放行')
+
+  // 仍要保护：候选少于 MIN_LINE_COUNT(3) 一律拒绝
+  const tooShort = makeLrc([
+    ['00:10.00', '甲'],
+    ['00:26.00', '戊'],
+  ])
+  const r3b = validateTranslationMatch({ originalLrc: original, candidateTlyric: tooShort })
+  eq(r3b.ok, false)
+  eq(r3b.reason, 'empty-candidate')
 
   // 原文行数太少 → 拒绝（可能是纯音乐）
   const tiny = makeLrc([['00:10.00', 'a'], ['00:14.00', 'b']])
@@ -101,7 +112,7 @@ test('翻译置信度校验（v1.9.33）：行数接近且首行时间接近才�
   eq(r6.ok, false)
 })
 
-test('翻译置信度校验：20% 边界内的行数差异应通过', () => {
+test('翻译置信度校验（v1.9.34）：行数阈值改为单向宽容', () => {
   const original = makeLrc([
     ['00:01.00', '1'],
     ['00:02.00', '2'],
@@ -114,7 +125,7 @@ test('翻译置信度校验：20% 边界内的行数差异应通过', () => {
     ['00:09.00', '9'],
     ['00:10.00', '10'],
   ])
-  // 10 行原文，候选 11 行 → 差异 10% < 20%，通过
+  // 10 行原文，候选 11 行 → 多 10% < 30%，通过（末行 +1 秒也在容忍内）
   const candidate11 = makeLrc([
     ['00:01.00', '1'],
     ['00:02.00', '2'],
@@ -130,7 +141,8 @@ test('翻译置信度校验：20% 边界内的行数差异应通过', () => {
   ])
   eq(validateTranslationMatch({ originalLrc: original, candidateTlyric: candidate11 }).ok, true)
 
-  // 10 行原文，候选 7 行 → 差异 30% > 20%，拒绝
+  // 10 行原文，候选 7 行 → 少 30%，在「偏少 50%」容忍内；
+  // 末行仍落在 00:10（与原文末行一致），否则会被末行时间差闸拦下
   const candidate7 = makeLrc([
     ['00:01.00', '1'],
     ['00:02.00', '2'],
@@ -138,9 +150,41 @@ test('翻译置信度校验：20% 边界内的行数差异应通过', () => {
     ['00:04.00', '4'],
     ['00:05.00', '5'],
     ['00:06.00', '6'],
-    ['00:07.00', '7'],
+    ['00:10.00', '10'],
   ])
-  eq(validateTranslationMatch({ originalLrc: original, candidateTlyric: candidate7 }).ok, false)
+  eq(validateTranslationMatch({ originalLrc: original, candidateTlyric: candidate7 }).ok, true)
+
+  // 候选 5 行 → 少 50%（边界）→ 通过，末行仍对齐 00:10
+  const candidate5 = makeLrc([
+    ['00:01.00', '1'],
+    ['00:03.00', '3'],
+    ['00:05.00', '5'],
+    ['00:07.00', '7'],
+    ['00:10.00', '10'],
+  ])
+  eq(validateTranslationMatch({ originalLrc: original, candidateTlyric: candidate5 }).ok, true)
+
+  // 候选 4 行 → 少 60%，超出下限 → 拒绝
+  const candidate4 = makeLrc([
+    ['00:01.00', '1'],
+    ['00:03.00', '3'],
+    ['00:05.00', '5'],
+    ['00:10.00', '10'],
+  ])
+  const r4 = validateTranslationMatch({ originalLrc: original, candidateTlyric: candidate4 })
+  eq(r4.ok, false)
+  eq(r4.reason, 'line-count-mismatch')
+
+  // 偏多方向仍严格：候选 14 行 → 多 40% > 30% → 拒绝
+  const candidate14 = makeLrc([
+    ['00:01.00', '1'], ['00:02.00', '2'], ['00:03.00', '3'], ['00:04.00', '4'],
+    ['00:05.00', '5'], ['00:06.00', '6'], ['00:07.00', '7'], ['00:08.00', '8'],
+    ['00:09.00', '9'], ['00:10.00', '10'], ['00:11.00', '11'], ['00:12.00', '12'],
+    ['00:13.00', '13'], ['00:14.00', '14'],
+  ])
+  const r14 = validateTranslationMatch({ originalLrc: original, candidateTlyric: candidate14 })
+  eq(r14.ok, false)
+  eq(r14.reason, 'line-count-mismatch')
 })
 
 test('译文按行号对齐原文时间轴（v1.9.33）', () => {
