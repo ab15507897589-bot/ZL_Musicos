@@ -125,8 +125,13 @@ export const buildLyricInfo = async(lyricInfo: MakeOptional<LX.Player.LyricInfo,
 
 export const getCachedLyricInfo = async(musicInfo: LX.Music.MusicInfo): Promise<LX.Player.LyricInfo | null> => {
   let lrcInfo = await getStoreLyric(musicInfo)
-  // lrcInfo = {}
-  if (existTimeExp.test(lrcInfo.lyric) && lrcInfo.tlyric != null) {
+  // v1.9.34 修复：空串 tlyric 不能算「命中」。
+  // QQ 源普遍不返回 trans，P2 修 tx/lyric.js 后写入缓存的是 ''；
+  // 而旧判定 `lrcInfo.tlyric != null` 对空串也为 true（'' != null），
+  // 于是缓存命中直接返回 → 兜底分支永远进不去 → 用户看到「开关开了也没翻译」。
+  const hasTranslation = typeof lrcInfo.tlyric === 'string' && lrcInfo.tlyric.trim().length > 0
+  const translationWanted = !!settingState.setting['player.isShowLyricTranslation']
+  if (existTimeExp.test(lrcInfo.lyric) && (hasTranslation || !translationWanted)) {
     // if (musicInfo.lrc.startsWith('\ufeff[id:$00000000]')) {
     //   let str = musicInfo.lrc.replace('\ufeff[id:$00000000]\n', '')
     //   commit('setLrc', { musicInfo, lyric: str, tlyric: musicInfo.tlrc, lxlyric: musicInfo.tlrc })
@@ -483,11 +488,13 @@ export const getOnlineOtherSourceLyricInfo = async({ musicInfos, onToggleSource,
 /**
  * 获取在线歌词信息
  */
-export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRefresh, allowToggleSource }: {
+export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRefresh, allowToggleSource, onTranslationResolved }: {
   musicInfo: LX.Music.MusicInfoOnline
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
   isRefresh: boolean
   allowToggleSource: boolean
+  /** 兜底译文在总超时之后才拿到时，用它把译文回灌界面（v1.9.34） */
+  onTranslationResolved?: (tlyric: string) => void
 }): Promise<{
   musicInfo: LX.Music.MusicInfoOnline
   lyricInfo: LX.Music.LyricInfo | LX.Player.LyricInfo
@@ -503,12 +510,14 @@ export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRef
   }
   return reqPromise.then(async(lyricInfo: LX.Music.LyricInfo) => {
     if (!existTimeExp.test(lyricInfo.lyric)) return Promise.reject(new Error('failed'))
-    // 翻译兜底（v1.9.33）：当前音源没有译文时，跨平台借同名词条的 tlyric。
+    // 翻译兜底（v1.9.33 / v1.9.34）：当前音源没有译文时，跨平台借同名词条的 tlyric。
     // QQ 音乐绝大多数歌曲不返回 trans，这里补上后「歌词翻译」开关才真正生效。
     // 兜底失败不阻塞：返回的仍是原文歌词，只是没有译文。
+    // v1.9.34：总超时后返回原文，但任务继续跑；跑出结果通过 onTranslationResolved 回灌，
+    // 否则「先原文、后补译文」这一步在界面上永远不会翻转。
     if (!lyricInfo.tlyric && settingState.setting['player.isShowLyricTranslation']) {
       try {
-        const fallback = await fetchFallbackTranslation(musicInfo, lyricInfo.lyric)
+        const fallback = await fetchFallbackTranslation(musicInfo, lyricInfo.lyric, onTranslationResolved)
         if (fallback) lyricInfo = { ...lyricInfo, tlyric: fallback }
       } catch (err) {
         console.log('lyric translation fallback failed', err)
