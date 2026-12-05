@@ -8,6 +8,14 @@ import {
   tokenizeLyricText,
 } from '../src/screens/TV/playerWordLyrics'
 import { getTVPalette } from '../src/theme/tvPalette'
+import {
+  buildTVDarkPalette,
+  buildTVLightPalette,
+  relativeLuminance,
+  resolveTVThemeColor,
+  TV_THEME_COLOR_OPTIONS,
+  TV_THEME_SEEDS,
+} from '../src/theme/tvPalette'
 import { resolvePlaylistCover } from '../src/core/tvListCoversLogic'
 
 test('流光背景调色：主色派生 4 组和谐光球并区分深色/浅色通透度', () => {
@@ -86,16 +94,58 @@ test('逐字歌词回退与进度：兼容字面毫秒与百分秒匹配，前�
   eq(progress[1], 0.5)
 })
 
-test('全局深/浅色板与歌单封面解析：分层大厂焦点配色、保留 http 封面并优先展示收藏封面', () => {
-  const dark = getTVPalette(false)
+test('多配色主题（v1.9.33）：5 套种子派生完整色板，浅色自动加深保证可读', () => {
+  // 五套候选齐全
+  eq(TV_THEME_COLOR_OPTIONS.map(o => o.id), ['aurora', 'walkman', 'sakura', 'ocean', 'amber'])
+
+  // 非法值回退默认极光，保证老用户升级后视觉不变
+  eq(resolveTVThemeColor(undefined), 'aurora')
+  eq(resolveTVThemeColor('bogus'), 'aurora')
+  eq(resolveTVThemeColor('walkman'), 'walkman')
+
+  // 每套主题都能派生出完整色板，且关键槽位非空
+  for (const opt of TV_THEME_COLOR_OPTIONS) {
+    const seed = TV_THEME_SEEDS[opt.id]
+    ok(!!seed)
+    const dark = getTVPalette(false, opt.id)
+    const light = getTVPalette(true, opt.id)
+    // 深色：底色用种子、焦点面仍是珍珠白（保证对比度）
+    eq(dark.bgDeep, seed.bgDeep)
+    eq(dark.focusBg, '#F7F9FC')
+    ok(dark.accent.length > 0)
+    ok(dark.text.length > 0)
+    // 浅色：焦点面是纯白，文字深墨
+    eq(light.focusSurfaceBg, '#FFFFFF')
+    eq(light.focusSurfaceText, '#0F172A')
+    // 色板所有值都是合法色串
+    for (const value of Object.values(dark)) {
+      if (typeof value === 'string') ok(/^(#[0-9A-Fa-f]{3,8}|rgba?\([\d.,\s]+\))$/.test(value), `非法色值: ${value}`)
+    }
+  }
+
+  // 浅色模式下强调色必须比深色模式更深（否则白底看不清）
+  const walkmanDark = getTVPalette(false, 'walkman')
+  const walkmanLight = getTVPalette(true, 'walkman')
+  ok(relativeLuminance(walkmanLight.accent) < relativeLuminance(walkmanDark.accent), '浅色强调色应更深')
+
+  // 默认色板（不传 themeColor）与 aurora 完全一致
+  eq(getTVPalette(false), getTVPalette(false, 'aurora'))
+  eq(getTVPalette(true), getTVPalette(true, 'aurora'))
+
+  // buildTVDarkPalette / buildTVLightPalette 直调结果与 getTVPalette 一致
+  eq(buildTVDarkPalette(TV_THEME_SEEDS.sakura).accent, getTVPalette(false, 'sakura').accent)
+  eq(buildTVLightPalette(TV_THEME_SEEDS.sakura).accent, getTVPalette(true, 'sakura').accent)
+})
+
+test('全局深/浅色板与歌单封面解析：分层大厂焦点配色、保留 http 封面并优先展示收藏封面', () => {  const dark = getTVPalette(false)
   const light = getTVPalette(true)
   eq(dark.focusBg, '#F7F9FC')
   eq(dark.focusText, '#0B101B')
-  eq(light.focusBg, '#007AFF')
-  eq(light.focusText, '#FFFFFF')
+  // 浅色模式下 focusBg 取该主题的强调色（默认 aurora = 天蓝派生）
   eq(light.focusSurfaceBg, '#FFFFFF')
-  eq(light.focusSurfaceBorder, '#007AFF')
   eq(light.focusSurfaceText, '#0F172A')
+  // 焦点边框跟随强调色（非固定值，只校验是合法十六进制）
+  ok(/^#[0-9A-F]{6}$/i.test(light.focusSurfaceBorder))
 
   eq(
     resolvePlaylistCover('http://y.gtimg.cn/playlist.jpg', [{ meta: { picUrl: 'https://a.jpg' } }]),
