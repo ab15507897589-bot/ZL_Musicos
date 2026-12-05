@@ -113,6 +113,8 @@ function TVHome({ componentId }: { componentId: string }) {
 
   const [pendingSearchKeyword, setPendingSearchKeyword] = useState<string | null>(null)
   const [contentPrimaryHandle, setContentPrimaryHandle] = useState<number | undefined>(undefined)
+  // 音乐馆「首次进入后保活」标记（性能修复：切走不卸载，来回切换秒开）
+  const [historyMounted, setHistoryMounted] = useState(false)
 
   const tabRefsMap = useRef<Record<string, FocusNode>>({})
   const activeTabFocus = useRef<FocusNode>(null)
@@ -229,6 +231,8 @@ function TVHome({ componentId }: { componentId: string }) {
   }, [componentId, switchActiveTab])
 
   useEffect(() => { setComponentId(COMPONENT_IDS.home, componentId) }, [componentId])
+  // 首次切到音乐馆时置位，之后保持挂载（配合 display 控制显隐）
+  useEffect(() => { if (activeTab === 'new') setHistoryMounted(true) }, [activeTab])
   useEffect(() => {
     mountedRef.current = true
     const refreshTimer = setTimeout(() => { queueFocusRefresh() }, 220)
@@ -720,15 +724,23 @@ function TVHome({ componentId }: { componentId: string }) {
           </ScrollView>
         ) : null}
 
-        {activeTab === 'new' ? (
-          <TVHistory
-            componentId={componentId}
-            embedded
-            topTabRef={activeTabFocus}
-            onPrimaryFocusNodeChange={handlePrimaryFocusNodeChange}
-            onRegisterScrollTop={handleRegisterScrollTop}
-          />
-        ) : null}
+        {/*
+          性能修复（v1.9.33）：音乐馆改为「首次进入后保活」。
+          原来这里是条件渲染，切走即卸载、切回整体重建——TVHistory 有 1491 行、8 个 useEffect，
+          每次切过去都要重新拉榜单/歌手/分类歌单，表现为「卡住等加载」。
+          现在首次进入后才挂载，之后用 display 控制显隐，来回切换秒开。
+        */}
+        <View style={[styles.tabKeepAlive, { display: activeTab === 'new' ? 'flex' : 'none' }]}>
+          {historyMounted ? (
+            <TVHistory
+              componentId={componentId}
+              embedded
+              topTabRef={activeTabFocus}
+              onPrimaryFocusNodeChange={handlePrimaryFocusNodeChange}
+              onRegisterScrollTop={handleRegisterScrollTop}
+            />
+          ) : null}
+        </View>
 
         {activeTab === 'mylist' ? (
           <TVMyList
@@ -786,6 +798,8 @@ function TVHome({ componentId }: { componentId: string }) {
 
 const styles: Record<string, ViewStyle | any> = {
   screenRoot: { flex: 1 },
+  // 保活容器：占满内容区，靠 display 而不是条件渲染控制显隐
+  tabKeepAlive: { flex: 1 },
   bottomSpace: { height: 60 },
   buildMark: { position: 'absolute', right: tvSize(10), bottom: tvSize(6) },
 }
