@@ -43,10 +43,12 @@ export type TVPreferenceKey =
   | 'tv.enabledPlatforms'
   | 'player.isShowLyricTranslation'
   | 'player.isShowLyricRoma'
+  // v1.9.33 新增：主题配色方案（5 套，与明暗叠加）
+  | 'tv.themeColor'
 
 export interface TVPreferenceItem {
   key: TVPreferenceKey
-  kind?: 'switch' | 'themeMode' | 'startupTab' | 'fullscreenLyricSize' | 'platformPicker'
+  kind?: 'switch' | 'themeMode' | 'startupTab' | 'fullscreenLyricSize' | 'platformPicker' | 'themeColor'
   title: string
   desc: string
   onLabel?: string
@@ -71,6 +73,12 @@ export const TV_PREFERENCE_GROUPS: TVPreferenceGroup[] = [
         kind: 'themeMode',
         title: '全局界面主题',
         desc: '控制整个软件（首页、音乐馆、歌单、搜索、设置与播放页）的外观模式，支持深色、浅色或跟随系统自动切换',
+      },
+      {
+        key: 'tv.themeColor',
+        kind: 'themeColor',
+        title: '主题配色',
+        desc: '5 套配色方案（极光 / 随身听 / 樱 / 深海 / 琥珀），与上方的深色/浅色叠加生效，实时切换',
       },
       {
         key: 'tv.fullscreenLyricSize',
