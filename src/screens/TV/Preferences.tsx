@@ -7,10 +7,14 @@ import TVGlassPanel from '@/components/TV/TVGlassPanel'
 import Focusable from '@/components/TV/Focusable'
 import { tvFont, tvSize } from '@/theme/tv'
 import {
+  TV_THEME_COLOR_OPTIONS,
   TV_THEME_MODE_OPTIONS,
+  TV_THEME_SEEDS,
   useTVTheme,
+  useTVThemeColor,
   useTVThemeMode,
   type TVPalette,
+  type TVThemeColorId,
   type TVThemeMode,
 } from '@/theme/tvTheme'
 import { useSettingValue } from '@/store/setting/hook'
@@ -42,10 +46,10 @@ import {
 
 type FocusNode = ComponentRef<typeof Focusable> | null
 type FocusRefMap = Record<string, FocusNode>
-// 开关型键（排除主题/启动页/字号/平台多选这些非布尔项）
+// 开关型键（排除主题/主题色/启动页/字号/平台多选这些非布尔项）
 type BooleanPreferenceKey = Exclude<
   TVPreferenceKey,
-  'tv.themeMode' | 'tv.startupTab' | 'tv.fullscreenLyricSize' | 'tv.enabledPlatforms'
+  'tv.themeMode' | 'tv.themeColor' | 'tv.startupTab' | 'tv.fullscreenLyricSize' | 'tv.enabledPlatforms'
 >
 
 interface SwitchRowProps {
@@ -152,7 +156,8 @@ function TVPreferences({
   const autoCheckUpdate = useSettingValue('tv.autoCheckUpdate')
   const startupTab = resolveTVStartupTab(useSettingValue('tv.startupTab'))
   const fullscreenLyricSize = resolveTVFullscreenLyricSize(useSettingValue('tv.fullscreenLyricSize'))
-  // v1.9.33：平台渠道 + 歌词翻译/罗马音（复用洛雪原有 player.* 键）
+  // 主题配色候选与预览
+  const themeColor = useTVThemeColor()
   const enabledPlatformsRaw = useSettingValue('tv.enabledPlatforms')
   const enabledPlatforms = useMemo(() => resolveTVEnabledPlatforms(enabledPlatformsRaw), [enabledPlatformsRaw])
   const showLyricTranslation = useSettingValue('player.isShowLyricTranslation')
@@ -188,6 +193,9 @@ function TVPreferences({
   // v1.9.33：平台渠道胶囊的焦点句柄
   const platformPillRefs = useRef<Record<string, FocusNode>>({})
   const notifiedPlatformPills = useRef<Record<string, FocusNode>>({})
+  // v1.9.33：主题配色胶囊的焦点句柄
+  const themeColorPillRefs = useRef<Record<string, FocusNode>>({})
+  const notifiedThemeColorPills = useRef<Record<string, FocusNode>>({})
   const startupPillRefs = useRef<Record<TVStartupTab, FocusNode>>({
     home: null,
     new: null,
@@ -228,10 +236,14 @@ function TVPreferences({
   const getStartupPillHandle = (tab: TVStartupTab) => (startupPillRefs.current[tab] ? findNodeHandle(startupPillRefs.current[tab]) : null)
   const getLyricSizePillHandle = (size: TVFullscreenLyricSize) => (lyricSizePillRefs.current[size] ? findNodeHandle(lyricSizePillRefs.current[size]) : null)
   const getPlatformPillHandle = (id: string) => (platformPillRefs.current[id] ? findNodeHandle(platformPillRefs.current[id]) : null)
+  const getThemeColorPillHandle = (id: string) => (themeColorPillRefs.current[id] ? findNodeHandle(themeColorPillRefs.current[id]) : null)
   const getItemHandle = (key?: string) => {
     if (!key) return null
     if (key === 'tv.themeMode') {
       return getThemePillHandle(themeMode) ?? getThemePillHandle('dark')
+    }
+    if (key === 'tv.themeColor') {
+      return getThemeColorPillHandle(themeColor) ?? getThemeColorPillHandle('aurora')
     }
     if (key === 'tv.fullscreenLyricSize') {
       return getLyricSizePillHandle(fullscreenLyricSize) ?? getLyricSizePillHandle('standard')
@@ -299,6 +311,12 @@ function TVPreferences({
       'tv.playerLightTheme': nextMode === 'light',
     })
     debugLog(`[偏好] 全局界面主题: ${nextMode}`)
+  }, [])
+
+  // 主题配色切换：只改 tv.themeColor，用 useTVTheme 的组件会自动重渲染换色板
+  const handleSelectThemeColor = useCallback((nextColor: TVThemeColorId) => {
+    updateSetting({ 'tv.themeColor': nextColor })
+    debugLog(`[偏好] 主题配色: ${nextColor}`)
   }, [])
 
   const handleSelectFullscreenLyricSize = useCallback((nextSize: TVFullscreenLyricSize) => {
@@ -394,6 +412,16 @@ function TVPreferences({
     }
   }
 
+  // v1.9.33：主题配色胶囊 ref
+  const bindThemeColorPillRef = (id: string) => (node: FocusNode) => {
+    themeColorPillRefs.current[id] = node
+    if (!node) return
+    if (notifiedThemeColorPills.current[id] !== node) {
+      notifiedThemeColorPills.current[id] = node
+      queueFocusRefresh()
+    }
+  }
+
   const firstRowDownHandle = getThemePillHandle(themeMode) ?? getThemePillHandle('dark') ?? undefined
   const activeSystemHint = themeMode === 'system'
     ? ` · 当前跟随系统：${palette.isLight ? '浅色' : '深色'}`
@@ -434,6 +462,92 @@ function TVPreferences({
                   const prevKey = flatIndex > 0 ? flatKeys[flatIndex - 1] : undefined
                   const nextKey = flatIndex >= 0 && flatIndex < flatKeys.length - 1 ? flatKeys[flatIndex + 1] : undefined
                   const isFirst = flatIndex === 0
+
+                  if (item.key === 'tv.themeColor') {
+                    const downHandle = getItemHandle(nextKey) ?? undefined
+                    const upHandle = isFirst ? (getActiveTabHandle() ?? undefined) : (getItemHandle(prevKey) ?? undefined)
+                    return (
+                      <View
+                        key={item.key}
+                        style={[
+                          styles.row,
+                          styles.themeRow,
+                          { backgroundColor: palette.cardBg, borderColor: palette.border },
+                        ]}
+                        onLayout={event => {
+                          itemBoxRef.current[item.key] = {
+                            y: event.nativeEvent.layout.y,
+                            height: event.nativeEvent.layout.height,
+                          }
+                        }}
+                      >
+                        <View style={styles.rowBody}>
+                          <TVText variant="cardTitle" color={palette.text} numberOfLines={1}>{item.title}</TVText>
+                          <TVText variant="caption" color={palette.subtext} style={styles.rowDesc} numberOfLines={2}>
+                            {item.desc}
+                          </TVText>
+                        </View>
+                        <View style={[styles.segmentBar, { backgroundColor: palette.subtleBg, borderColor: palette.line }]}>
+                          {TV_THEME_COLOR_OPTIONS.map((opt, idx) => {
+                            const selected = themeColor === opt.id
+                            const seed = TV_THEME_SEEDS[opt.id]
+                            const selfHandle = getThemeColorPillHandle(opt.id) ?? undefined
+                            const leftHandle = idx > 0 ? (getThemeColorPillHandle(TV_THEME_COLOR_OPTIONS[idx - 1].id) ?? undefined) : selfHandle
+                            const rightHandle = idx < TV_THEME_COLOR_OPTIONS.length - 1
+                              ? (getThemeColorPillHandle(TV_THEME_COLOR_OPTIONS[idx + 1].id) ?? undefined)
+                              : selfHandle
+                            return (
+                              <Focusable
+                                key={opt.id}
+                                ref={bindThemeColorPillRef(opt.id) as any}
+                                style={[
+                                  styles.segmentPill,
+                                  { borderColor: 'transparent' },
+                                  selected ? { backgroundColor: palette.pillActiveBg, borderColor: palette.pillActiveBorder } : null,
+                                ]}
+                                focusStyle={[
+                                  styles.segmentPillFocused,
+                                  { backgroundColor: palette.focusBg, borderColor: palette.focusBorder },
+                                ]}
+                                onTVFocusChange={focused => { if (focused) scrollToItem(group.id, item.key) }}
+                                onPress={() => { handleSelectThemeColor(opt.id) }}
+                                nextFocusUp={upHandle ?? selfHandle}
+                                nextFocusDown={downHandle ?? selfHandle}
+                                nextFocusLeft={leftHandle}
+                                nextFocusRight={rightHandle}
+                              >
+                                {focused => (
+                                  <View style={styles.themeColorPillInner}>
+                                    {/* 色块预览：主题强调色 + 底色，直观看出配色差异 */}
+                                    <View
+                                      style={[
+                                        styles.themeColorSwatch,
+                                        { backgroundColor: seed.bgDeep, borderColor: focused ? palette.focusBorder : palette.border },
+                                      ]}
+                                    >
+                                      <View style={[styles.themeColorSwatchDot, { backgroundColor: seed.accent }]} />
+                                    </View>
+                                    <TVText
+                                      variant="caption"
+                                      color={focused ? palette.focusText : (selected ? palette.accentText : palette.subtext)}
+                                      style={[
+                                        styles.segmentText,
+                                        selected ? styles.segmentTextActive : null,
+                                        focused ? styles.segmentTextFocused : null,
+                                      ]}
+                                      numberOfLines={1}
+                                    >
+                                      {selected ? `✓ ${opt.label}` : opt.label}
+                                    </TVText>
+                                  </View>
+                                )}
+                              </Focusable>
+                            )
+                          })}
+                        </View>
+                      </View>
+                    )
+                  }
 
                   if (item.key === 'tv.themeMode') {
                     const downHandle = getItemHandle(nextKey) ?? undefined
@@ -862,6 +976,26 @@ const styles: Record<string, ViewStyle | TextStyle> = {
   },
   segmentTextFocused: {
     fontWeight: '900',
+  },
+  // v1.9.33：主题配色胶囊——左边色块预览 + 右边名称
+  themeColorPillInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tvSize(6),
+  },
+  themeColorSwatch: {
+    width: tvSize(18),
+    height: tvSize(18),
+    borderRadius: tvSize(9),
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  themeColorSwatchDot: {
+    width: tvSize(10),
+    height: tvSize(10),
+    borderRadius: tvSize(5),
   },
   track: {
     width: tvSize(54),
