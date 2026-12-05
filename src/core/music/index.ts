@@ -65,16 +65,19 @@ export const getLyricInfo = async({
   musicInfo,
   isRefresh = false,
   onToggleSource,
+  onTranslationResolved,
 }: {
   musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   isRefresh?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
+  /** 兜底译文异步到达时回灌界面（v1.9.34；仅在线音源会用到） */
+  onTranslationResolved?: (tlyric: string) => void
 }): Promise<LX.Player.LyricInfo> => {
   if ('progress' in musicInfo) {
     return getDownloadLyricInfo({ musicInfo, isRefresh, onToggleSource })
   } else if (musicInfo.source == 'local') {
     return getLocalLyricInfo({ musicInfo, isRefresh, onToggleSource })
   } else {
-    return getOnlineLyricInfo({ musicInfo, isRefresh, onToggleSource })
+    return getOnlineLyricInfo({ musicInfo, isRefresh, onToggleSource, onTranslationResolved })
   }
 }
