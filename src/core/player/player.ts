@@ -176,7 +176,17 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
     global.app_event.picUpdated()
   })
 
-  void getLyricInfo({ musicInfo }).then((lyricInfo) => {
+  void getLyricInfo({
+    musicInfo,
+    // v1.9.34：兜底译文在总超时后才拿到时回灌界面。
+    // 否则玩家会永远停在「只有原文」——原实现只把结果塞进内存缓存，不通知 store。
+    onTranslationResolved: (tlyric: string) => {
+      if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
+      if (playerState.musicInfo.tlrc) return
+      setMusicInfo({ tlrc: tlyric })
+      global.app_event.lyricUpdated()
+    },
+  }).then((lyricInfo) => {
     if (musicInfo.id != playMusicInfo.musicInfo?.id) return
     setMusicInfo({
       lrc: lyricInfo.lyric,
@@ -208,7 +218,15 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) =>
     global.app_event.picUpdated()
   })
 
-  void getLyricInfo({ musicInfo }).then((lyricInfo) => {
+  void getLyricInfo({
+    musicInfo,
+    onTranslationResolved: (tlyric: string) => {
+      if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
+      if (playerState.musicInfo.tlrc) return
+      setMusicInfo({ tlrc: tlyric })
+      global.app_event.lyricUpdated()
+    },
+  }).then((lyricInfo) => {
     if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
     setMusicInfo({
       lrc: lyricInfo.lyric,
