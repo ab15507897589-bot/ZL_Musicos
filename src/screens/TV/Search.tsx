@@ -48,6 +48,7 @@ import { usePlayerMusicInfo } from '@/store/player/hook'
 import { useTVRemoteActions } from '@/utils/hooks/useTVRemoteActions'
 import { LIST_IDS } from '@/config/constant'
 import { tvText } from './labels'
+import { resolveTVEnabledPlatforms } from './tvPreferences'
 import { createTVTabs, getMusicSubtitle, getSourceName } from './utils'
 import type { TVTabPanelProps } from './tvTabShell'
 import {
@@ -157,7 +158,13 @@ function TVSearch({
   const songlistActionBusyRef = useRef(false)
   const songlistLoadMoreFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSonglistLoadMoreTargetRef = useRef<{ rowIndex: number, key: string, until: number } | null>(null)
-  const sourceOptions = searchMusicState.sources
+  // 平台渠道勾选（v1.9.33）：只保留勾选的平台；'all' 始终保留
+  const enabledPlatformsRaw = useSettingValue('tv.enabledPlatforms')
+  const enabledPlatforms = useMemo(() => resolveTVEnabledPlatforms(enabledPlatformsRaw), [enabledPlatformsRaw])
+  const sourceOptions = useMemo(
+    () => searchMusicState.sources.filter(s => s === 'all' || enabledPlatforms.includes(s as any)),
+    [searchMusicState.sources, enabledPlatforms],
+  )
   const [source, setSource] = useState<typeof searchMusicState.source>(sourceOptions.includes(searchMusicState.source) ? searchMusicState.source : sourceOptions[0])
   const queueFocusRefresh = useTVFocusRefresh()
   const inputBoxFocus = useTVFocusRef()
