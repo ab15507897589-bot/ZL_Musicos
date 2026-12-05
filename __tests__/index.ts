@@ -1,6 +1,8 @@
 import { run } from './harness'
 import './lyricFilter.test'
 import './lyricTranslationLogic.test'
+import './lyricTranslationMatch.test'
+import './lyricTranslationSource.test'
 import './updateUrlChain.test'
 import './tvFocusEngine.test'
 import './tvFocusCacheLogic.test'
