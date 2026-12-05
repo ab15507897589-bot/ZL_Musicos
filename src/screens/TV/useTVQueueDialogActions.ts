@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { addListMusics, clearListMusics, getListMusics, removeListMusics } from '@/core/list'
+import { addTempPlayList } from '@/core/player/tempPlayList'
 import { extractPrimarySingerName } from '@/core/tvSinger'
 import { getUserLists } from '@/utils/listManage'
 import { LIST_IDS } from '@/config/constant'
@@ -150,6 +151,11 @@ export const useTVQueueDialogActions = (componentId: string) => {
       })
     }
     buttons.push(
+      {
+        label: '下一首播放',
+        tone: 'primary',
+        onPress: () => { void addTempPlayList([{ musicInfo: item, listId: LIST_IDS.TEMP }]) },
+      },
       {
         label: '从播放列表删除',
         tone: 'danger',
