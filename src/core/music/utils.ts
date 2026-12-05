@@ -11,6 +11,7 @@ import settingState from '@/store/setting/state'
 import { requestMsg } from '@/utils/message'
 import BackgroundTimer from 'react-native-background-timer'
 import { apis } from '@/utils/musicSdk/api-source'
+import { fetchFallbackTranslation } from '@/core/lyricTranslation'
 
 
 const getOtherSourcePromises = new Map()
@@ -501,11 +502,23 @@ export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRef
     reqPromise = Promise.reject(err)
   }
   return reqPromise.then(async(lyricInfo: LX.Music.LyricInfo) => {
-    return existTimeExp.test(lyricInfo.lyric) ? {
+    if (!existTimeExp.test(lyricInfo.lyric)) return Promise.reject(new Error('failed'))
+    // 翻译兜底（v1.9.33）：当前音源没有译文时，跨平台借同名词条的 tlyric。
+    // QQ 音乐绝大多数歌曲不返回 trans，这里补上后「歌词翻译」开关才真正生效。
+    // 兜底失败不阻塞：返回的仍是原文歌词，只是没有译文。
+    if (!lyricInfo.tlyric && settingState.setting['player.isShowLyricTranslation']) {
+      try {
+        const fallback = await fetchFallbackTranslation(musicInfo, lyricInfo.lyric)
+        if (fallback) lyricInfo = { ...lyricInfo, tlyric: fallback }
+      } catch (err) {
+        console.log('lyric translation fallback failed', err)
+      }
+    }
+    return {
       musicInfo,
       lyricInfo,
       isFromCache: false,
-    } : Promise.reject(new Error('failed'))
+    }
   }).catch(async(err: any) => {
     console.log(err)
     if (!allowToggleSource) throw err
