@@ -115,6 +115,8 @@ function TVHome({ componentId }: { componentId: string }) {
   const [contentPrimaryHandle, setContentPrimaryHandle] = useState<number | undefined>(undefined)
   // 音乐馆「首次进入后保活」标记（性能修复：切走不卸载，来回切换秒开）
   const [historyMounted, setHistoryMounted] = useState(false)
+  // 搜索页同样保活（TVSearch 2216 行，重建成本高）
+  const [searchMounted, setSearchMounted] = useState(false)
 
   const tabRefsMap = useRef<Record<string, FocusNode>>({})
   const activeTabFocus = useRef<FocusNode>(null)
@@ -231,8 +233,9 @@ function TVHome({ componentId }: { componentId: string }) {
   }, [componentId, switchActiveTab])
 
   useEffect(() => { setComponentId(COMPONENT_IDS.home, componentId) }, [componentId])
-  // 首次切到音乐馆时置位，之后保持挂载（配合 display 控制显隐）
+  // 首次切到音乐馆 / 搜索时置位，之后保持挂载（配合 display 控制显隐）
   useEffect(() => { if (activeTab === 'new') setHistoryMounted(true) }, [activeTab])
+  useEffect(() => { if (activeTab === 'search') setSearchMounted(true) }, [activeTab])
   useEffect(() => {
     mountedRef.current = true
     const refreshTimer = setTimeout(() => { queueFocusRefresh() }, 220)
@@ -752,17 +755,24 @@ function TVHome({ componentId }: { componentId: string }) {
           />
         ) : null}
 
-        {activeTab === 'search' ? (
-          <TVSearch
-            componentId={componentId}
-            embedded
-            topTabRef={activeTabFocus}
-            onPrimaryFocusNodeChange={handlePrimaryFocusNodeChange}
-            onRegisterScrollTop={handleRegisterScrollTop}
-            pendingSearchKeyword={pendingSearchKeyword}
-            onPendingSearchKeywordConsumed={handlePendingSearchConsumed}
-          />
-        ) : null}
+        {/*
+          性能修复（v1.9.33）：搜索页同样改为「首次进入后保活」。
+          TVSearch 有 2216 行、大量 useState/useEffect，原来切走即卸载、切回整体重建，
+          每次切到搜索都有一段明显卡顿。现在首次进入后挂载，之后 display 控制显隐。
+        */}
+        <View style={[styles.tabKeepAlive, { display: activeTab === 'search' ? 'flex' : 'none' }]}>
+          {searchMounted ? (
+            <TVSearch
+              componentId={componentId}
+              embedded
+              topTabRef={activeTabFocus}
+              onPrimaryFocusNodeChange={handlePrimaryFocusNodeChange}
+              onRegisterScrollTop={handleRegisterScrollTop}
+              pendingSearchKeyword={pendingSearchKeyword}
+              onPendingSearchKeywordConsumed={handlePendingSearchConsumed}
+            />
+          ) : null}
+        </View>
 
         {activeTab === 'preferences' ? (
           <TVPreferences
