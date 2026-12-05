@@ -92,6 +92,11 @@ declare global {
       'tv.pactAccepted': boolean
 
       /**
+       * 平台渠道勾选：勾选的平台才参与搜索与音乐馆（默认五个全开）
+       */
+      'tv.enabledPlatforms': Array<'tx' | 'wy' | 'kg' | 'kw' | 'mg'>
+
+      /**
        * 音源名称类型，原名、别名
        */
       'common.sourceNameType': 'alias' | 'real'
