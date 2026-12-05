@@ -22,7 +22,7 @@ import { updateSetting } from '@/core/common'
 import { useTVNavigationBack } from '@/utils/hooks/useTVNavigationBack'
 import { useTVRemoteActions } from '@/utils/hooks/useTVRemoteActions'
 import { useTVFocusRef } from '@/components/TV/useTVFocusRef'
-import { useTVFocusRefresh } from '@/components/TV/useTVFocusRefresh'
+import { useTVFocusHandleRefresh } from '@/components/TV/useTVFocusHandleRefresh'
 import { dot, tvText } from './labels'
 import { getMusicSubtitle, getSourceName } from './utils'
 import { useTVFetchedMusicList } from './useTVFetchedMusicList'
@@ -52,7 +52,10 @@ function TVQueue({ componentId }: { componentId: string }) {
   const loveAllFocus = useTVFocusRef()
   const firstQueueFocus = useTVFocusRef()
   const headerBackRef = useRef<FocusNode>(null)
-  const tabRefresh = useTVFocusRefresh()
+  // 性能修复：原来用 useTVFocusRefresh，每次 ref 挂载都 setState 导致全页重渲染，
+  // 与 removeClippedSubviews 形成正反馈循环（滚动→挂载新行→重渲染→再挂载）。
+  // 改为 handleRefresh：tick 只喂给 FlatList 的 extraData。
+  const { refresh: tabRefresh, tick: focusTick } = useTVFocusHandleRefresh()
   const getHeaderBackHandle = () => (showTouchBack && headerBackRef.current ? findNodeHandle(headerBackRef.current) : null)
   const listRef = useRef<FlatList<LX.Music.MusicInfo>>(null)
   const queueRefs = useRef<FocusRefMap>({})
@@ -112,7 +115,10 @@ function TVQueue({ componentId }: { componentId: string }) {
     if (needSyncFirst) firstQueueFocus.ref.current = node as any
     const freshNode = notifiedQueueNodes.current[key] !== node
     if (freshNode) notifiedQueueNodes.current[key] = node
-    if (freshNode || needSyncFirst) tabRefresh()
+    // 性能修复：这里原本调 tabRefresh() 会触发整页 setState。
+    // 句柄已存入 useRef，下一次 getQueueHandle 直接读到，无需重渲染。
+    // 仅在「首行句柄首次就位」这种会影响顶部按钮 nextFocusDown 的场景才刷新一次。
+    if (needSyncFirst) tabRefresh()
   }
 
   // 焦点滚动节流：连续按方向键时 150ms 内只执行最后一次滚动。
@@ -196,6 +202,38 @@ function TVQueue({ componentId }: { componentId: string }) {
 
   const headerBackHandle = getHeaderBackHandle() ?? undefined
 
+  // 性能修复：renderItem 抽成 useCallback，避免每次父组件重渲染都生成新的
+  // onFocus/onPress/onLongPress 闭包——那会让 TVMusicRow 的 memo 逐行失效。
+  // 选中态不再进入行 props（active 只跟随「是否正在播放」），进一步减少失效面。
+  const renderQueueItem = useCallback(({ item, index }: { item: LX.Music.MusicInfo, index: number }) => {
+    const itemKey = getQueueItemKey(item, index)
+    const prevKey = fetchedMusicList[index - 1] ? getQueueItemKey(fetchedMusicList[index - 1], index - 1) : null
+    const nextKey = fetchedMusicList[index + 1] ? getQueueItemKey(fetchedMusicList[index + 1], index + 1) : null
+    const selfHandle = getQueueHandle(itemKey) ?? undefined
+    const isLast = index === fetchedMusicList.length - 1
+    const isCurrentPlaying = currentMusicInfo.id === item.id
+    return (
+      <TVMusicRow
+        ref={bindQueueRef(itemKey, index === 0) as any}
+        index={index}
+        title={item.name ?? tvText.unknownSong}
+        subtitle={getMusicSubtitle(item)}
+        meta={item.interval ?? getSourceName(item.source)}
+        badge={isCurrentPlaying ? '▶ 正在播放' : undefined}
+        lazyMusicInfo={item as unknown as LX.Music.MusicInfoOnline}
+        active={isCurrentPlaying}
+        onFocus={() => { handleQueueFocus(index) }}
+        onPress={() => { void handlePlayNow(index) }}
+        onLongPress={() => { handleRemoveMusic(item, index) }}
+        nextFocusUp={index === 0 ? (playModeHandle ?? headerBackHandle ?? selfHandle) : (getQueueHandle(prevKey) ?? undefined)}
+        nextFocusLeft={selfHandle}
+        nextFocusRight={selfHandle}
+        nextFocusDown={isLast ? selfHandle : (getQueueHandle(nextKey) ?? undefined)}
+      />
+    )
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchedMusicList, currentMusicInfo.id, playModeHandle, headerBackHandle])
+
   return (
     <TVAppleScaffold image={currentMusicInfo.pic}>
       <TVSubPageHeader
@@ -230,38 +268,13 @@ function TVQueue({ componentId }: { componentId: string }) {
             maxToRenderPerBatch={8}
             windowSize={7}
             updateCellsBatchingPeriod={50}
+            extraData={focusTick}
             contentContainerStyle={styles.listContent}
             ListEmptyComponent={<TVText variant="meta">{tvText.emptyQueueHint}</TVText>}
             ListHeaderComponent={fetchedMusicList.length ? (
               <TVText variant="caption" color={palette.dimText} style={styles.hint}>{queueHint}</TVText>
             ) : null}
-            renderItem={({ item, index }) => {
-              const itemKey = getQueueItemKey(item, index)
-              const prevKey = fetchedMusicList[index - 1] ? getQueueItemKey(fetchedMusicList[index - 1], index - 1) : null
-              const nextKey = fetchedMusicList[index + 1] ? getQueueItemKey(fetchedMusicList[index + 1], index + 1) : null
-              const selfHandle = getQueueHandle(itemKey) ?? undefined
-              const isLast = index === fetchedMusicList.length - 1
-              const isCurrentPlaying = currentMusicInfo.id === item.id
-              return (
-                <TVMusicRow
-                  ref={bindQueueRef(itemKey, index === 0) as any}
-                  index={index}
-                  title={item.name ?? tvText.unknownSong}
-                  subtitle={getMusicSubtitle(item)}
-                  meta={item.interval ?? getSourceName(item.source)}
-                  badge={isCurrentPlaying ? '▶ 正在播放' : undefined}
-                  lazyMusicInfo={item as unknown as LX.Music.MusicInfoOnline}
-                  active={isCurrentPlaying || selectedIndex === index}
-                  onFocus={() => { handleQueueFocus(index) }}
-                  onPress={() => { void handlePlayNow(index) }}
-                  onLongPress={() => { handleRemoveMusic(item, index) }}
-                  nextFocusUp={index === 0 ? (playModeHandle ?? headerBackHandle ?? selfHandle) : (getQueueHandle(prevKey) ?? undefined)}
-                  nextFocusLeft={selfHandle}
-                  nextFocusRight={selfHandle}
-                  nextFocusDown={isLast ? selfHandle : (getQueueHandle(nextKey) ?? undefined)}
-                />
-              )
-            }}
+            renderItem={renderQueueItem}
           />
         </TVGlassPanel>
       </View>
