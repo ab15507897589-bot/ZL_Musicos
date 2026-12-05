@@ -202,7 +202,15 @@ function TVQueue({ componentId }: { componentId: string }) {
 
   const headerBackHandle = getHeaderBackHandle() ?? undefined
 
-  // 性能修复：renderItem 抽成 useCallback，避免每次父组件重渲染都生成新的
+  // 性能修复（v1.9.33）：顶部按钮的 nextFocus 句柄用 ref 保存后供 renderItem 读取。
+  // 之前把 playModeHandle / headerBackHandle 放进 useCallback 依赖数组，
+  // 而 findNodeHandle 的返回值会随每次渲染变化 → useCallback 频繁重建 →
+  // renderItem 变成新函数 → TVMusicRow 的 memo 全部失效，
+  // 表现为「从首页进播放列表一直卡」。
+  const topHandlesRef = useRef<{ playMode?: number, headerBack?: number }>({})
+  topHandlesRef.current = { playMode: playModeHandle, headerBack: headerBackHandle }
+
+  // renderItem 抽成 useCallback，避免每次父组件重渲染都生成新的
   // onFocus/onPress/onLongPress 闭包——那会让 TVMusicRow 的 memo 逐行失效。
   // 选中态不再进入行 props（active 只跟随「是否正在播放」），进一步减少失效面。
   const renderQueueItem = useCallback(({ item, index }: { item: LX.Music.MusicInfo, index: number }) => {
@@ -212,6 +220,7 @@ function TVQueue({ componentId }: { componentId: string }) {
     const selfHandle = getQueueHandle(itemKey) ?? undefined
     const isLast = index === fetchedMusicList.length - 1
     const isCurrentPlaying = currentMusicInfo.id === item.id
+    const topHandles = topHandlesRef.current
     return (
       <TVMusicRow
         ref={bindQueueRef(itemKey, index === 0) as any}
@@ -225,14 +234,14 @@ function TVQueue({ componentId }: { componentId: string }) {
         onFocus={() => { handleQueueFocus(index) }}
         onPress={() => { void handlePlayNow(index) }}
         onLongPress={() => { handleRemoveMusic(item, index) }}
-        nextFocusUp={index === 0 ? (playModeHandle ?? headerBackHandle ?? selfHandle) : (getQueueHandle(prevKey) ?? undefined)}
+        nextFocusUp={index === 0 ? (topHandles.playMode ?? topHandles.headerBack ?? selfHandle) : (getQueueHandle(prevKey) ?? undefined)}
         nextFocusLeft={selfHandle}
         nextFocusRight={selfHandle}
         nextFocusDown={isLast ? selfHandle : (getQueueHandle(nextKey) ?? undefined)}
       />
     )
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchedMusicList, currentMusicInfo.id, playModeHandle, headerBackHandle])
+  }, [fetchedMusicList, currentMusicInfo.id])
 
   return (
     <TVAppleScaffold image={currentMusicInfo.pic}>
