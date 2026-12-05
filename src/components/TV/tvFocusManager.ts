@@ -3,6 +3,7 @@ import { findNodeHandle } from 'react-native'
 import type { ComponentRef } from 'react'
 import type { Pressable } from 'react-native'
 import { requestTVFocus } from '@/utils/nativeModules/utils'
+import { createEdgeCooldown, createMeasureCache } from './tvFocusCacheLogic'
 
 type Direction = 'up' | 'down' | 'left' | 'right'
 
@@ -87,9 +88,46 @@ const getScopedTargets = () => {
 // moveInFlight 卡 true → 所有方向键进队列被丢。测量必须可失败，失败的目标按不可见处理
 const MEASURE_TIMEOUT_MS = 900
 
+/**
+ * 测量结果短缓存（v1.9.33 性能修复）。
+ *
+ * 问题：每次方向键都要对**全部已注册目标**逐个 measureInWindow，这是跨 bridge 的
+ * 异步往返。队列页 189 首时，一次按键 = 189 次 measure，长按连发时测量永远在途，
+ * 表现为「上下移动特别慢 / 长按到底卡住」。
+ *
+ * 方案：同一目标在 MEASURE_CACHE_TTL_MS 内复用上次 rect，连续按键时只有
+ * 新进入视口的行需要真正测量，其余全部命中缓存。
+ *
+ * 为什么 TTL 取 200ms 而不是更长：列表滚动时行的位置会变，缓存过长会导致
+ * 焦点判定用陈旧坐标。200ms 足以覆盖一次连续按键的连发窗口（实测按键间隔 60~120ms），
+ * 又不会跨过一次明显的滚动动画。
+ */
+const MEASURE_CACHE_TTL_MS = 200
+// 缓存实现抽到 tvFocusCacheLogic.ts，便于纯逻辑单测（详见该文件顶部注释）
+const measureRectCache = createMeasureCache<FocusRect>({ ttlMs: MEASURE_CACHE_TTL_MS })
+
+/** 强制失效某个目标的测量缓存（注册/更新/卸载时调用） */
+const invalidateMeasureCache = (id: number) => {
+  measureRectCache.invalidate(id)
+}
+
+/** 清空全部测量缓存（作用域切换、列表数据整体变化等场景） */
+export const invalidateAllTVMeasureCache = () => {
+  measureRectCache.clear()
+}
+
 const measureTarget = async(target: FocusTarget) => new Promise<FocusTarget | null>(resolve => {
   if (!target.ref?.measureInWindow) {
     resolve(null)
+    return
+  }
+
+  // 命中缓存：直接复用上次 rect，跳过跨 bridge 测量。
+  // createMeasureCache 内部已做可见性校验，零尺寸的陈旧项会被判为 null。
+  const cached = measureRectCache.get(target.id)
+  if (cached) {
+    target.rect = cached
+    resolve(target)
     return
   }
 
@@ -104,7 +142,13 @@ const measureTarget = async(target: FocusTarget) => new Promise<FocusTarget | nu
 
   target.ref.measureInWindow((x, y, width, height) => {
     target.rect = { x, y, width, height }
-    finish(isVisibleRect(target.rect) ? target : null)
+    if (isVisibleRect(target.rect)) {
+      measureRectCache.set(target.id, target.rect)
+      finish(target)
+    } else {
+      measureRectCache.invalidate(target.id)
+      finish(null)
+    }
   })
 })
 
@@ -199,6 +243,9 @@ export const setActiveTVFocusScope = (scopeId: string) => {
   if (activeScopeId !== scopeId) {
     clearActiveTarget()
     activeScopeId = scopeId
+    // 作用域切换后上一屏的坐标全部失效，缓存必须清空
+    invalidateAllTVMeasureCache()
+    clearEdgeCooldown()
   }
   scheduleTVInitialFocus()
 }
@@ -244,6 +291,8 @@ export const registerTVFocusTarget = (scopeId: string, ref: FocusTargetRef | nul
 export const updateTVFocusTarget = (id: number, patch: Partial<Omit<FocusTarget, 'id'>>) => {
   const target = targets.get(id)
   if (!target) return
+  // 位置/引用可能变化，缓存作废
+  invalidateMeasureCache(id)
   targets.set(id, { ...target, ...patch })
 }
 
@@ -251,6 +300,7 @@ export const unregisterTVFocusTarget = (id: number) => {
   if (activeTargetId === id) emitFocusState(id, false)
   focusListeners.delete(id)
   targets.delete(id)
+  invalidateMeasureCache(id)
   if (activeTargetId === id) activeTargetId = null
 }
 
@@ -304,7 +354,35 @@ export const scheduleTVInitialFocus = () => {
 let moveInFlight = false
 let queuedMoveDirection: Direction | null = null
 
+/**
+ * 边界短路（v1.9.33 性能修复）。
+ *
+ * 问题：焦点已到列表末尾时继续按住方向键，moveTVFocusInner 每一轮都要
+ * measureTargets（全量测量）→ 找不到候选 → 返回 false，但长按连发会不停重入，
+ * 每次都走完整的异步测量链路，表现就是「一直往下然后卡住」。
+ *
+ * 方案：某方向判定「无路可走」后，在 EDGE_COOLDOWN_MS 内对同一方向直接返回 false，
+ * 不再进入测量。一旦焦点发生变化（方向成功 / 主动聚焦 / 作用域切换）立刻清除冷却，
+ * 保证不会误伤正常导航。
+ */
+const EDGE_COOLDOWN_MS = 400
+// 冷却逻辑同样抽到纯函数模块，便于单测
+const edgeCooldown = createEdgeCooldown(EDGE_COOLDOWN_MS)
+
+const markEdgeDeadEnd = (direction: Direction) => {
+  edgeCooldown.markDeadEnd(direction)
+}
+
+const isEdgeCooldownActive = (direction: Direction) => edgeCooldown.isCooling(direction)
+
+const clearEdgeCooldown = () => {
+  edgeCooldown.clear()
+}
+
 export const moveTVFocus = async(direction: Direction): Promise<boolean> => {
+  // 边界冷却期内同一方向直接短路，避免长按到底反复全量测量
+  if (isEdgeCooldownActive(direction)) return false
+
   if (moveInFlight) {
     queuedMoveDirection = direction
     return false
@@ -340,9 +418,13 @@ const moveTVFocusInner = async(direction: Direction) => {
   const explicitHandle = getExplicitNextFocusHandle(active, direction)
   if (explicitHandle) {
     // 显式指向自身（nextFocus*={selfHandle}）：边缘硬截停，直接原地不动且不重发原生聚焦
-    if (explicitHandle === getNativeHandle(active)) return false
+    if (explicitHandle === getNativeHandle(active)) {
+      markEdgeDeadEnd(direction)
+      return false
+    }
     const explicitTarget = measured.find(item => getNativeHandle(item) === explicitHandle) ?? null
     if (explicitTarget) {
+      clearEdgeCooldown()
       setActiveTarget(explicitTarget)
       return true
     }
@@ -355,7 +437,10 @@ const moveTVFocusInner = async(direction: Direction) => {
     if (score == null) continue
     candidates.push({ target, score })
   }
-  if (!candidates.length) return false
+  if (!candidates.length) {
+    markEdgeDeadEnd(direction)
+    return false
+  }
 
   // 同排（左右移动）/ 同列（上下移动）优先，避免顶部导航条抢走同一排的卡片，详见 getSameBandCandidates
   const pool = getSameBandCandidates(active.rect, candidates, direction)
@@ -365,7 +450,11 @@ const moveTVFocusInner = async(direction: Direction) => {
     if (!best || candidate.score < best.score) best = candidate
   }
 
-  if (!best) return false
+  if (!best) {
+    markEdgeDeadEnd(direction)
+    return false
+  }
+  clearEdgeCooldown()
   setActiveTarget(best.target)
   return true
 }
