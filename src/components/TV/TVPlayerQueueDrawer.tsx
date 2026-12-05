@@ -9,6 +9,12 @@ import TVText from './TVText'
 import { tvFont, tvSize } from '@/theme/tv'
 import { useTVTheme } from '@/theme/tvTheme'
 import { getMusicSubtitle, getSourceName } from '@/screens/TV/utils'
+import {
+  QUEUE_ROW_ANCHOR,
+  computeQueuePaddingBottom,
+  computeQueueScrollPlan,
+  computeRepeatStep,
+} from './tvQueueScrollLogic'
 
 interface Props {
   visible: boolean
@@ -71,45 +77,56 @@ const TVPlayerQueueDrawer = ({
   const scrollYRef = useRef(0)
   const viewportHRef = useRef(0)
   const openedAtRef = useRef(0)
+  // v1.9.34：视图高度需要进 state，底部留白依赖它才能在首帧布局后修正
+  const [viewportH, setViewportH] = useState(0)
 
-  // 滚动节流（v1.9.33）：长按方向键时 scrollRowIntoView 会被高频调用，
-  // 每次都启动一次 scrollToOffset(animated) 会不断打断上一条动画并抢占主线程。
-  // 150ms 内只执行最后一次，且改为 animated:false 一次到位。
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingScrollIdxRef = useRef(0)
+  // 滚动节流（v1.9.33 → v1.9.34 重做）
+  //
+  // 旧实现用 150ms setTimeout：长按方向键时按键事件约每帧一次，
+  // 但滚动被 `if (scrollTimerRef.current) return` 全部吞掉，
+  // 只在窗口到期时 animated:false 跳一屏 —— 用户感知就是
+  // 「光标连续往下走了 150ms、页面纹丝不动、然后啪地跳一屏」。
+  // 这就是反馈里的「到最后一个再往下得等一会才翻页」。
+  //
+  // 新实现：requestAnimationFrame 合帧（每帧最多滚一次，天然跟手），
+  // 并用「预测位置」而不是 onScroll 滞后的值来判断是否需要滚。
+  const rafRef = useRef<number | null>(null)
+  const pendingIdxRef = useRef(0)
+  const predictedYRef = useRef(0)
+  const contentHRef = useRef(0)
 
-  const scrollRowIntoView = (targetIndex: number, animated = true) => {
-    const scroller = listRef.current
-    const viewport = viewportHRef.current
-    if (!scroller || viewport <= 0) return
-    const margin = tvSize(12)
-    const top = targetIndex * ROW_STRIDE
-    const bottom = top + ROW_HEIGHT
-    const y = scrollYRef.current
-    // 目标已在可视区内：无需滚动，也无需排队
-    if (bottom <= y + viewport - margin && top >= y + margin) return
-
-    pendingScrollIdxRef.current = targetIndex
-    if (scrollTimerRef.current) return
-    scrollTimerRef.current = setTimeout(() => {
-      scrollTimerRef.current = null
-      const idx = pendingScrollIdxRef.current
-      const t = idx * ROW_STRIDE
-      const b = t + ROW_HEIGHT
-      const curY = scrollYRef.current
+  /**
+   * 把目标行送到锚点位（视口约 42% 处）。
+   *
+   * 锚点在视口偏上 → 焦点行下方始终留出可视空间 → 到倒数第 2 行时
+   * 下一行已经在画面里，页面自然跟着走，不必等焦点行先滚出界。
+   */
+  const scrollRowIntoView = (targetIndex: number) => {
+    pendingIdxRef.current = targetIndex
+    if (rafRef.current != null) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null
+      const scroller = listRef.current
       const vp = viewportHRef.current
-      if (!listRef.current || vp <= 0) return
-      if (b > curY + vp - margin) {
-        listRef.current.scrollToOffset({ offset: Math.max(0, b - vp + margin), animated: false })
-      } else if (t < curY + margin) {
-        listRef.current.scrollToOffset({ offset: Math.max(0, t - margin), animated: false })
-      }
-    }, 150)
+      if (!scroller || vp <= 0) return
+      const plan = computeQueueScrollPlan({
+        targetIndex: pendingIdxRef.current,
+        rowStride: ROW_STRIDE,
+        rowHeight: ROW_HEIGHT,
+        viewportH: vp,
+        currentY: predictedYRef.current,
+        contentH: contentHRef.current,
+      })
+      if (!plan.dirty) return
+      predictedYRef.current = plan.offset
+      scroller.scrollToOffset({ offset: plan.offset, animated: false })
+    })
   }
 
   useEffect(() => {
     return () => {
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
+      if (rafRef.current != null) cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
     }
   }, [])
 
@@ -128,6 +145,11 @@ const TVPlayerQueueDrawer = ({
       rowIdxRef.current = clamped
       setRowIdx(clamped)
     }
+    // 队列长度变化后同步内容高度，否则底部夹紧值还是旧长度算出来的
+    const vp = viewportHRef.current
+    if (vp > 0) {
+      contentHRef.current = queue.length * ROW_STRIDE + computeQueuePaddingBottom(vp, ROW_HEIGHT, tvSize(18))
+    }
   }, [queue.length, visible])
 
   useEffect(() => {
@@ -144,11 +166,32 @@ const TVPlayerQueueDrawer = ({
       rowIdxRef.current = initialIdx
       setZone('list')
       setRowIdx(initialIdx)
+      // 重置预测位置，避免沿用上一次的滚动值导致判断错位
+      predictedYRef.current = 0
+      scrollYRef.current = 0
       requestAnimationFrame(() => {
-        listRef.current?.scrollToOffset({
-          offset: Math.max(0, initialIdx * ROW_STRIDE - ROW_STRIDE * 2),
-          animated: false,
-        })
+        const vp = viewportHRef.current
+        // v1.9.34：初始定位改用 scrollToIndex + viewPosition（锚点），
+        // 不再手算 `initialIdx * ROW_STRIDE - ROW_STRIDE * 2` 像素——
+        // 那个写法依赖 ROW_HEIGHT 的精确值，且与后续锚点滚动不同坐标系。
+        const onLayoutReady = () => {
+          const total = queueRef.current.length
+          const pad = computeQueuePaddingBottom(vp, ROW_HEIGHT, tvSize(18))
+          contentHRef.current = total * ROW_STRIDE + pad
+          const plan = computeQueueScrollPlan({
+            targetIndex: initialIdx,
+            rowStride: ROW_STRIDE,
+            rowHeight: ROW_HEIGHT,
+            viewportH: vp,
+            currentY: 0,
+            contentH: contentHRef.current,
+          })
+          predictedYRef.current = plan.offset
+          scrollYRef.current = plan.offset
+          listRef.current?.scrollToOffset({ offset: plan.offset, animated: false })
+        }
+        if (vp > 0) onLayoutReady()
+        else listRef.current?.scrollToIndex({ index: initialIdx, viewPosition: QUEUE_ROW_ANCHOR, animated: false })
       })
     } else {
       zoneRef.current = 'actions'
@@ -238,7 +281,9 @@ const TVPlayerQueueDrawer = ({
       if (eventType === 'up') {
         if (zoneRef.current === 'list') {
           if (rowIdxRef.current > 0) {
-            const next = rowIdxRef.current - 1
+            // v1.9.34：长按加速（前 8 帧每帧 1 行，之后逐级提速，封顶 6 行）
+            const step = computeRepeatStep(repeatCount)
+            const next = Math.max(0, rowIdxRef.current - step)
             rowIdxRef.current = next
             setRowIdx(next)
             scrollRowIntoView(next)
@@ -264,7 +309,8 @@ const TVPlayerQueueDrawer = ({
           return
         }
         if (rowIdxRef.current < currentQueue.length - 1) {
-          const next = rowIdxRef.current + 1
+          const step = computeRepeatStep(repeatCount)
+          const next = Math.min(currentQueue.length - 1, rowIdxRef.current + step)
           rowIdxRef.current = next
           setRowIdx(next)
           scrollRowIntoView(next)
@@ -445,7 +491,13 @@ const TVPlayerQueueDrawer = ({
 
         <View
           style={styles.listWrap}
-          onLayout={event => { viewportHRef.current = event.nativeEvent.layout.height }}
+          onLayout={event => {
+            const h = event.nativeEvent.layout.height
+            viewportHRef.current = h
+            // state 同步一份，底部留白要随视口高度重算
+            if (Math.abs(h - viewportH) > 1) setViewportH(h)
+            contentHRef.current = queue.length * ROW_STRIDE + computeQueuePaddingBottom(h, ROW_HEIGHT, tvSize(18))
+          }}
         >
           <FlatList
             ref={listRef}
@@ -454,18 +506,29 @@ const TVPlayerQueueDrawer = ({
             getItemLayout={(_, index) => ({ length: ROW_STRIDE, offset: ROW_STRIDE * index, index })}
             showsVerticalScrollIndicator={queue.length > 7}
             scrollEventThrottle={16}
-            onScroll={event => { scrollYRef.current = event.nativeEvent.contentOffset.y }}
-            contentContainerStyle={styles.listContent}
+            onScroll={event => {
+              const y = event.nativeEvent.contentOffset.y
+              scrollYRef.current = y
+              // 只在真实滚动偏离预测值较多时校正，避免和 scrollToOffset 打架
+              if (Math.abs(y - predictedYRef.current) > ROW_HEIGHT) predictedYRef.current = y
+            }}
+            onContentSizeChange={(_, height) => { contentHRef.current = height }}
+            contentContainerStyle={[
+              styles.listContent,
+              // v1.9.34：底部留白让末行也能停在锚点位，不再贴视口底边
+              { paddingBottom: computeQueuePaddingBottom(viewportH, ROW_HEIGHT, tvSize(18)) },
+            ]}
             // 性能修复（v1.9.33）：行高亮依赖 rowIdx，必须保留在 extraData 里让其刷新；
             // 真正的瓶颈是 removeClippedSubviews 缺省关闭 → 189 首都常驻内存渲染，
             // 配合没有虚拟化参数，长按连发时每帧都要处理全部行。
             // 下面补齐虚拟化参数 + renderItem 抽成 useCallback，把开销压到视口附近。
+            // v1.9.34：锚点滚动会持续预挂载「视口下方约 7 行」，窗口略放大避免白块。
             extraData={`${zone}_${rowIdx}_${currentMusicId ?? ''}`}
             removeClippedSubviews
-            initialNumToRender={10}
-            maxToRenderPerBatch={6}
-            windowSize={7}
-            updateCellsBatchingPeriod={50}
+            initialNumToRender={12}
+            maxToRenderPerBatch={8}
+            windowSize={9}
+            updateCellsBatchingPeriod={32}
             ListEmptyComponent={(
               <View style={styles.emptyBox}>
                 <TVText variant="body" color={palette.subtext}>当前播放列表为空</TVText>
