@@ -27,6 +27,7 @@ import { useTVNavigationBack } from '@/utils/hooks/useTVNavigationBack'
 import { useTVRemoteActions } from '@/utils/hooks/useTVRemoteActions'
 import { debugLog } from '@/utils/nativeModules/utils'
 import { createTVTabs } from './utils'
+import { refreshCurrentLyricTranslation } from './lyricRetry'
 import { tvText } from './labels'
 import type { TVTabPanelProps } from './tvTabShell'
 import {
@@ -289,7 +290,12 @@ function TVPreferences({
     const patch: Partial<LX.AppSetting> = { [item.key]: next }
     updateSetting(patch)
     // 歌词翻译 / 罗马音：设置写入后必须立刻通知歌词引擎，否则要重启才生效
-    if (item.key === 'player.isShowLyricTranslation') void toggleTranslation(next)
+    if (item.key === 'player.isShowLyricTranslation') {
+      void toggleTranslation(next)
+      // v1.9.34：当前歌没有译文时（QQ 源普遍如此），toggleTranslation 只是拿空串重排，
+      // 界面上不会出现任何东西——必须静默去网络重取一次。
+      if (next) void refreshCurrentLyricTranslation()
+    }
     if (item.key === 'player.isShowLyricRoma') void toggleRoma(next)
     debugLog(`[偏好] ${item.title}: ${next ? '开启' : '关闭'}`)
   }, [])
