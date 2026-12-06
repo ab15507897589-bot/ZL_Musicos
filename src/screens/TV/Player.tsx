@@ -38,6 +38,12 @@ import { buildLyricWindow } from './playerLyrics'
 import { buildAuroraPalette } from './playerAurora'
 import { parseLxLyric, resolveLineWordTokens } from './playerWordLyrics'
 import { buildPlayerLayout } from './playerLayout'
+import {
+  buildControlNeighbors,
+  resolveControlFocusProps,
+  resolveVisibleControls,
+  type PlayerControlId,
+} from './playerControlRing'
 import { usePlayerControlDeck } from './usePlayerControlDeck'
 import { useTVFetchedMusicList } from './useTVFetchedMusicList'
 import { useTVQueueDialogActions } from './useTVQueueDialogActions'
@@ -237,6 +243,28 @@ function TVPlayer({ componentId }: { componentId: string }) {
   const handleManageQueueItem = useCallback((item: LX.Music.MusicInfo) => {
     openTrackActionMenu(item, '播放页列表', () => { setQueueDrawerOpen(false) })
   }, [openTrackActionMenu])
+
+  // 控制栏焦点链（P7-b）：按可见按钮数组生成相邻关系，替代逐条硬编码 nextFocus*
+  // 音质信息在 playMusicInfo.musicInfo.meta.qualitys（playerState.musicInfo 不带 meta）
+  const hasQualityInfo = useMemo(() => {
+    const meta = (playMusicInfo.musicInfo as LX.Music.MusicInfoOnline | null | undefined)?.meta
+    return Array.isArray(meta?.qualitys) && meta.qualitys.length > 0
+  }, [playMusicInfo.musicInfo])
+  const controlIds = useMemo<PlayerControlId[]>(() => resolveVisibleControls({
+    hasMusic: !!musicInfo.id,
+    hasQuality: hasQualityInfo,
+  }), [musicInfo.id, hasQualityInfo])
+  const controlNeighbors = useMemo(() => buildControlNeighbors(controlIds), [controlIds])
+  const controlFocusProps = useCallback((id: PlayerControlId) => {
+    const handles: Partial<Record<PlayerControlId, number | null | undefined>> = {
+      mode: modeFocus.getNodeHandle(),
+      prev: prevFocus.getNodeHandle(),
+      play: playFocus.getNodeHandle(),
+      next: nextFocus.getNodeHandle(),
+      queue: queueFocus.getNodeHandle(),
+    }
+    return resolveControlFocusProps(id, controlNeighbors, handles)
+  }, [controlNeighbors, modeFocus, prevFocus, playFocus, nextFocus, queueFocus])
 
   // 播放页被压栈（例如从抽屉长按跳转歌手页）时自动收起抽屉与二级弹窗，释放 setTVDialogActive 锁
   useNavigationComponentDidDisappear(componentId, useCallback(() => {
@@ -587,11 +615,28 @@ function TVPlayer({ componentId }: { componentId: string }) {
           <View style={[styles.dockOverlay, appleLayout.dockOverlay]}>
             <TVNowPlayingDock progressPercent={progressPercent} now={progress.nowPlayTimeStr || '00:00'} total={progress.maxPlayTimeStr || '00:00'} light={isLightTheme} style={styles.dock} controlsStyle={appleLayout.dockControls}>
             <View style={styles.primaryControls}>
-              <TVRoundControl ref={modeFocus.ref as any} label={getPlayModeName(playMode)} iconName={getPlayModeIconName(playMode)} light={isLightTheme} size={appleLayout.controlSmall} onPress={togglePlayMode} onTVFocusChange={handleControlFocusChange} accessibilityLabel={getPlayModeName(playMode)} nextFocusLeft={modeFocus.getNodeHandle() ?? undefined} nextFocusRight={prevFocus.getNodeHandle() ?? modeFocus.getNodeHandle() ?? undefined} nextFocusDown={modeFocus.getNodeHandle() ?? undefined} />
-              <TVRoundControl ref={prevFocus.ref as any} label={tvText.controlPrev} iconName="prevMusic" light={isLightTheme} size={appleLayout.controlSmall} onPress={() => { revealControls(); void playPrev() }} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlPrev} nextFocusLeft={modeFocus.getNodeHandle() ?? prevFocus.getNodeHandle() ?? undefined} nextFocusRight={playFocus.getNodeHandle() ?? prevFocus.getNodeHandle() ?? undefined} nextFocusDown={prevFocus.getNodeHandle() ?? undefined} />
-              <TVRoundControl ref={playFocus.ref as any} label={showAsPlaying ? tvText.pause : tvText.playNow} iconName={showAsPlaying ? 'pause' : 'play'} primary light={isLightTheme} size={appleLayout.controlPrimary} onPress={handleTogglePlay} onTVFocusChange={handleControlFocusChange} hasTVPreferredFocus nextFocusLeft={prevFocus.getNodeHandle() ?? playFocus.getNodeHandle() ?? undefined} nextFocusRight={nextFocus.getNodeHandle() ?? playFocus.getNodeHandle() ?? undefined} nextFocusDown={playFocus.getNodeHandle() ?? undefined} />
-              <TVRoundControl ref={nextFocus.ref as any} label={tvText.controlNext} iconName="nextMusic" light={isLightTheme} size={appleLayout.controlSmall} onPress={() => { revealControls(); void playNext() }} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlNext} nextFocusLeft={playFocus.getNodeHandle() ?? nextFocus.getNodeHandle() ?? undefined} nextFocusRight={queueFocus.getNodeHandle() ?? nextFocus.getNodeHandle() ?? undefined} nextFocusDown={nextFocus.getNodeHandle() ?? undefined} />
-              <TVRoundControl ref={queueFocus.ref as any} label="播放列表" iconName="menu" light={isLightTheme} size={appleLayout.controlSmall} onPress={handleOpenQueueDrawer} onTVFocusChange={handleControlFocusChange} accessibilityLabel="播放列表" nextFocusLeft={nextFocus.getNodeHandle() ?? queueFocus.getNodeHandle() ?? undefined} nextFocusRight={queueFocus.getNodeHandle() ?? undefined} nextFocusDown={queueFocus.getNodeHandle() ?? undefined} />
+              {/*
+                控制栏焦点链（P7-b）：由 playerControlRing 按可见按钮数组生成，
+                不再逐条手写 nextFocus*。原来 5 个按钮 15 处硬编码，
+                P6 要加到 7 个就是 21 处，漏改一处就焦点窜位。
+              */}
+              {controlIds.map(id => {
+                const neighbors = controlFocusProps(id)
+                switch (id) {
+                  case 'mode':
+                    return <TVRoundControl key={id} ref={modeFocus.ref as any} label={getPlayModeName(playMode)} iconName={getPlayModeIconName(playMode)} light={isLightTheme} size={appleLayout.controlSmall} onPress={togglePlayMode} onTVFocusChange={handleControlFocusChange} accessibilityLabel={getPlayModeName(playMode)} {...neighbors} />
+                  case 'prev':
+                    return <TVRoundControl key={id} ref={prevFocus.ref as any} label={tvText.controlPrev} iconName="prevMusic" light={isLightTheme} size={appleLayout.controlSmall} onPress={() => { revealControls(); void playPrev() }} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlPrev} {...neighbors} />
+                  case 'play':
+                    return <TVRoundControl key={id} ref={playFocus.ref as any} label={showAsPlaying ? tvText.pause : tvText.playNow} iconName={showAsPlaying ? 'pause' : 'play'} primary light={isLightTheme} size={appleLayout.controlPrimary} onPress={handleTogglePlay} onTVFocusChange={handleControlFocusChange} hasTVPreferredFocus {...neighbors} />
+                  case 'next':
+                    return <TVRoundControl key={id} ref={nextFocus.ref as any} label={tvText.controlNext} iconName="nextMusic" light={isLightTheme} size={appleLayout.controlSmall} onPress={() => { revealControls(); void playNext() }} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlNext} {...neighbors} />
+                  case 'queue':
+                    return <TVRoundControl key={id} ref={queueFocus.ref as any} label="播放列表" iconName="menu" light={isLightTheme} size={appleLayout.controlSmall} onPress={handleOpenQueueDrawer} onTVFocusChange={handleControlFocusChange} accessibilityLabel="播放列表" {...neighbors} />
+                  default:
+                    return null
+                }
+              })}
             </View>
             </TVNowPlayingDock>
           </View>
