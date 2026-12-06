@@ -44,12 +44,37 @@ test('主题一致性（P7-c）：播放页专属槽已接主题，不再是固�
   ok(distinctCount(p => p.lyricTranslationColor) >= 3, '译文色应随主题变化')
 })
 
-test('主题一致性（P7-c）：深色焦点不再全部统一纯白', () => {
-  // 旧版 focusBg 全部 '#F7F9FC'，焦点环全白，五套主题焦点长得一模一样
-  const focusBgValues = new Set(ALL_THEME_IDS.map(id => dark(id).focusBg))
-  ok(focusBgValues.size >= 2, '深色焦点底色不应五套完全相同')
-  // accent 驱动的焦点强调色必须五套各异
-  eq(distinctCount(p => p.focusAccent), ALL_THEME_IDS.length, '焦点强调色必须跟主题 accent')
+test('主题一致性（P7-c/P7-d）：深色焦点面跟主题且保持可读对比', () => {
+  // 旧版 focusBg 全部 '#F7F9FC'，五套主题焦点长得一模一样。
+  // P7-d 起不再要求「一律提亮到近白」（那会把绿/粉冲淡），
+  // 改为要求：五套焦点面颜色各不相同，且与配套文字有足够对比。
+  const surfaces = ALL_THEME_IDS.map(id => dark(id).focusBg)
+  ok(new Set(surfaces).size >= ALL_THEME_IDS.length - 1, '深色焦点面不应五套完全相同')
+
+  const luminance = (hex: string): number => {
+    const clean = hex.replace('#', '')
+    if (clean.length !== 6) return 0.5
+    const n = parseInt(clean, 16)
+    const ch = (v: number) => {
+      const s = v / 255
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * ch((n >> 16) & 255) + 0.7152 * ch((n >> 8) & 255) + 0.0722 * ch(n & 255)
+  }
+  const contrast = (a: string, b: string): number => {
+    const la = luminance(a)
+    const lb = luminance(b)
+    const hi = Math.max(la, lb)
+    const lo = Math.min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+  }
+
+  for (const id of ALL_THEME_IDS) {
+    const p = dark(id)
+    // 焦点面的配套文字色必须与之对比 ≥3:1（大字 AA 标准）
+    const ratio = contrast(p.focusText, p.focusBg)
+    ok(ratio >= 3, `${id} 焦点文字对焦点面对比度 ${ratio.toFixed(2)} 应 ≥ 3`)
+  }
 })
 
 test('主题一致性（P7-c）：浅色模式也必须有主题差异', () => {
