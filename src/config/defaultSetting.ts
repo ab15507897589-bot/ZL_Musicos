@@ -21,6 +21,8 @@ const defaultSetting: LX.AppSetting = {
   'tv.enabledPlatforms': ['tx', 'wy', 'kg', 'kw', 'mg'],
   // 主题配色方案（默认极光 = 原有配色，老用户升级视觉无变化）
   'tv.themeColor': 'aurora',
+  // P7-f：性能模式。低端电视盒子开启后流光降级（2 光球 + 关呼吸动画），换取遥控跟手
+  'tv.lowPowerMode': false,
   'common.sourceNameType': 'alias',
   'common.shareType': 'system',
   'common.isAgreePact': false,
