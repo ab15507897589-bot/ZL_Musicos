@@ -59,6 +59,14 @@ export class AppEvent extends Event {
   }
 
   /**
+   * TV 历史歌单变更（P6）：从推荐/搜索点进去并播放过之后记录、长按移除后广播，
+   * 供「我的歌单」页第二行即时刷新（含同一歌单重播后置顶）
+   */
+  tvSonglistHistoryUpdated(history: unknown[]) {
+    this.emit('tvSonglistHistoryUpdated', history)
+  }
+
+  /**
    * 自动检查更新弹窗点「去更新」且设置页已在栈顶时，通知设置页直接承接更新并开下
    */
   tvPendingUpdateReady() {
