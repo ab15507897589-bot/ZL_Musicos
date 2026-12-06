@@ -11,7 +11,7 @@ import settingState from '@/store/setting/state'
 import { requestMsg } from '@/utils/message'
 import BackgroundTimer from 'react-native-background-timer'
 import { apis } from '@/utils/musicSdk/api-source'
-import { fetchFallbackTranslation } from '@/core/lyricTranslation'
+import { resolveWithOwnBundle } from '@/core/lyrics/LyricResolver'
 
 
 const getOtherSourcePromises = new Map()
@@ -487,14 +487,21 @@ export const getOnlineOtherSourceLyricInfo = async({ musicInfos, onToggleSource,
 
 /**
  * 获取在线歌词信息
+ *
+ * P7-a（v1.9.35）：翻译兜底改由 core/lyrics/LyricResolver 统一编排。
+ *
+ * 关键行为（对应方案 4.4「原文先显示」）：
+ * - 当前音源取到原文就**立即返回**，不让跨源搜索阻塞歌词展示；
+ * - 缺译文且开关打开时，后台跑一次 resolver，结果通过 `onTranslationResolved` 回灌；
+ * - 回灌只有这一个通道，`player.ts` 里统一写 store + 通知插件，不再分叉。
  */
 export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRefresh, allowToggleSource, onTranslationResolved }: {
   musicInfo: LX.Music.MusicInfoOnline
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
   isRefresh: boolean
   allowToggleSource: boolean
-  /** 兜底译文在总超时之后才拿到时，用它把译文回灌界面（v1.9.34） */
-  onTranslationResolved?: (tlyric: string) => void
+  /** 后台补齐的译文到达时回灌（只交付**已按时间轴对齐**的 bundle） */
+  onTranslationResolved?: (bundle: { tlyric: string, rlyric?: string | null }) => void
 }): Promise<{
   musicInfo: LX.Music.MusicInfoOnline
   lyricInfo: LX.Music.LyricInfo | LX.Player.LyricInfo
@@ -510,19 +517,32 @@ export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRef
   }
   return reqPromise.then(async(lyricInfo: LX.Music.LyricInfo) => {
     if (!existTimeExp.test(lyricInfo.lyric)) return Promise.reject(new Error('failed'))
-    // 翻译兜底（v1.9.33 / v1.9.34）：当前音源没有译文时，跨平台借同名词条的 tlyric。
-    // QQ 音乐绝大多数歌曲不返回 trans，这里补上后「歌词翻译」开关才真正生效。
-    // 兜底失败不阻塞：返回的仍是原文歌词，只是没有译文。
-    // v1.9.34：总超时后返回原文，但任务继续跑；跑出结果通过 onTranslationResolved 回灌，
-    // 否则「先原文、后补译文」这一步在界面上永远不会翻转。
-    if (!lyricInfo.tlyric && settingState.setting['player.isShowLyricTranslation']) {
-      try {
-        const fallback = await fetchFallbackTranslation(musicInfo, lyricInfo.lyric, onTranslationResolved)
-        if (fallback) lyricInfo = { ...lyricInfo, tlyric: fallback }
-      } catch (err) {
-        console.log('lyric translation fallback failed', err)
+
+    const needTranslation = !!settingState.setting['player.isShowLyricTranslation']
+    const hasTranslation = typeof lyricInfo.tlyric === 'string' && lyricInfo.tlyric.trim().length > 0
+
+    if (!hasTranslation && needTranslation) {
+      // 后台补齐：不 await，原文立刻返回
+      const ownBundle = {
+        lyric: lyricInfo.lyric,
+        tlyric: lyricInfo.tlyric ?? null,
+        rlyric: lyricInfo.rlyric ?? null,
+        lxlyric: lyricInfo.lxlyric ?? null,
       }
+      void resolveWithOwnBundle(musicInfo, ownBundle, {
+        allowCrossSource: true,
+        isRefresh,
+        needTranslation: true,
+        isStillCurrent: () => true,
+      }).then((resolved) => {
+        const tlyric = resolved.bundle.tlyric
+        if (typeof tlyric !== 'string' || !tlyric.trim()) return
+        onTranslationResolved?.({ tlyric, rlyric: resolved.bundle.rlyric ?? null })
+      }).catch((err) => {
+        console.log('lyric translation resolve failed', err)
+      })
     }
+
     return {
       musicInfo,
       lyricInfo,
