@@ -1189,6 +1189,7 @@ function TVSearch({
       title: item.name,
       subtitle: item.desc ? item.desc : (item.author ? item.author : undefined),
       songlist: item,
+      from: 'search',
     })
   }
 
