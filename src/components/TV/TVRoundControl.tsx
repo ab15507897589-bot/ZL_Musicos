@@ -2,7 +2,7 @@ import { forwardRef, memo, type ComponentProps } from 'react'
 import { Text, type TextStyle, type ViewStyle } from 'react-native'
 import Focusable from './Focusable'
 import { Icon } from '@/components/common/Icon'
-import { tvColors } from '@/theme/tv'
+import { useTVTheme } from '@/theme/tvTheme'
 
 interface Props extends Omit<ComponentProps<typeof Focusable>, 'children'> {
   label: string
@@ -15,61 +15,95 @@ interface Props extends Omit<ComponentProps<typeof Focusable>, 'children'> {
   iconStyle?: TextStyle | TextStyle[]
 }
 
-const TVRoundControl = forwardRef<any, Props>(({ label, iconName, primary, light = false, size = 64, style, textStyle, iconStyle, ...props }, ref) => (
-  <Focusable
-    ref={ref}
-    style={[
-      styles.root,
-      { width: size, height: size, borderRadius: size / 2 },
-      light
-        ? (primary ? styles.primaryLight : styles.normalLight)
-        : (primary ? styles.primary : styles.normal),
-      style,
-    ]}
-    focusStyle={light
-      ? (primary ? styles.primaryFocusLight : styles.focusLight)
-      : (primary ? styles.primaryFocus : styles.focus)}
-    {...props}
-  >
-    {focused => {
-      const iconColor = light
-        ? (primary
-            ? (focused ? '#007AFF' : '#FFFFFF')
-            : (focused ? '#FFFFFF' : '#141824'))
-        : (primary
-            ? (focused ? '#0066E6' : '#0B101B')
-            : (focused ? '#0B101B' : tvColors.text))
-      return iconName
-        ? (
-            <Icon
-              name={iconName}
-              rawSize={Math.round(size * (primary ? 0.42 : 0.46))}
-              color={iconColor}
-              style={[styles.icon, { width: size, height: size, lineHeight: size }, iconStyle]}
-            />
-          )
-        : (
-            <Text
-              style={[
-                styles.text,
-                {
-                  width: size,
-                  height: size,
-                  lineHeight: size,
-                  fontSize: Math.round(size * (primary ? 0.44 : 0.48)),
-                  color: iconColor,
-                },
-                textStyle,
-              ]}
-              numberOfLines={1}
-              allowFontScaling={false}
-            >
-              {label}
-            </Text>
-          )
-    }}
-  </Focusable>
-))
+/**
+ * 播放页控制栏圆钮。
+ *
+ * P7-c（v1.9.35）：颜色全部改由主题色板驱动。
+ * 旧实现把常规/主按钮/焦点态 20 处色值硬编码成蓝色系（#007AFF / #4DA3FF / #0B101B），
+ * 换「随身听（绿）」时只有文字变绿，圆钮还是蓝的——这是「主题改了但看不出」的第二个主因。
+ */
+const TVRoundControl = forwardRef<any, Props>(({ label, iconName, primary, light = false, size = 64, style, textStyle, iconStyle, ...props }, ref) => {
+  const palette = useTVTheme()
+  const isLight = light || palette.isLight
+
+  const baseStyle: ViewStyle = primary
+    ? {
+        backgroundColor: palette.controlPrimaryBg,
+        borderColor: palette.controlPrimaryBorder
+      }
+    : {
+        backgroundColor: palette.controlBg,
+        borderColor: palette.controlBorder
+      }
+
+  const focusStyle: ViewStyle = primary
+    ? {
+        backgroundColor: isLight ? palette.focusSurfaceBg : palette.focusBg,
+        borderColor: palette.focusSurfaceBorder,
+        borderWidth: 3,
+        transform: [{ scale: 1.08 }]
+      }
+    : {
+        backgroundColor: palette.focusBg,
+        borderColor: palette.focusBorder,
+        transform: [{ scale: 1.08 }]
+      }
+
+  // 图标色：主按钮未聚焦时用 accent 上的可读色，常规钮用主题正文色
+  const iconColor = (focused: boolean): string => {
+    if (primary) {
+      if (focused) return palette.focusText
+      return isLight ? palette.focusText : palette.focusText
+    }
+    return focused ? palette.focusText : palette.controlIcon
+  }
+
+  return (
+    <Focusable
+      ref={ref}
+      style={[
+        styles.root,
+        { width: size, height: size, borderRadius: size / 2 },
+        baseStyle,
+        style,
+      ]}
+      focusStyle={focusStyle}
+      {...props}
+    >
+      {focused => {
+        const color = iconColor(focused)
+        return iconName
+          ? (
+              <Icon
+                name={iconName}
+                rawSize={Math.round(size * (primary ? 0.42 : 0.46))}
+                color={color}
+                style={[styles.icon, { width: size, height: size, lineHeight: size }, iconStyle]}
+              />
+            )
+          : (
+              <Text
+                style={[
+                  styles.text,
+                  {
+                    width: size,
+                    height: size,
+                    lineHeight: size,
+                    fontSize: Math.round(size * (primary ? 0.44 : 0.48)),
+                    color,
+                  },
+                  textStyle,
+                ]}
+                numberOfLines={1}
+                allowFontScaling={false}
+              >
+                {label}
+              </Text>
+            )
+      }}
+    </Focusable>
+  )
+})
 
 const styles: Record<string, ViewStyle | TextStyle> = {
   root: {
@@ -77,46 +111,7 @@ const styles: Record<string, ViewStyle | TextStyle> = {
     justifyContent: 'center',
     borderWidth: 2,
   },
-  normal: {
-    backgroundColor: 'rgba(255,255,255,0.10)',
-    borderColor: 'rgba(255,255,255,0.16)',
-  },
-  primary: {
-    backgroundColor: 'rgba(247,249,252,0.90)',
-    borderColor: 'rgba(255,255,255,0.94)',
-  },
-  normalLight: {
-    backgroundColor: 'rgba(255,255,255,0.82)',
-    borderColor: 'rgba(15,23,42,0.10)',
-  },
-  primaryLight: {
-    backgroundColor: '#007AFF',
-    borderColor: '#007AFF',
-  },
-  // Apple Music TV 播放控制圆钮：深色纯白抬升，浅色苹果蓝/悬浮纯白高对比
-  focus: {
-    backgroundColor: '#F7F9FC',
-    borderColor: '#FFFFFF',
-    transform: [{ scale: 1.08 }],
-  },
-  primaryFocus: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#4DA3FF',
-    transform: [{ scale: 1.08 }],
-  },
-  focusLight: {
-    backgroundColor: '#007AFF',
-    borderColor: '#66B2FF',
-    transform: [{ scale: 1.08 }],
-  },
-  primaryFocusLight: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#007AFF',
-    borderWidth: 3,
-    transform: [{ scale: 1.08 }],
-  },
   text: {
-    color: tvColors.text,
     fontWeight: '900',
     includeFontPadding: false,
     textAlign: 'center',
