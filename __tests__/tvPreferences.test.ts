@@ -24,14 +24,16 @@ import {
   resolveEffectiveTVTheme,
 } from '../src/theme/tvPalette'
 
-test('偏好注册表：包含全部 13 项开关且 key 唯一无重复', () => {
+test('偏好注册表：包含全部 14 项开关且 key 唯一无重复', () => {
   const keys = TV_PREFERENCE_GROUPS.flatMap(group => group.items.map(item => item.key))
-  eq(keys.length, 13)
-  eq(new Set(keys).size, 13)
+  eq(keys.length, 14)
+  eq(new Set(keys).size, 14)
   eq(keys, [
     'tv.themeMode',
     'tv.themeColor',
     'tv.fullscreenLyricSize',
+    // P7-f 新增：性能模式（流光降级）
+    'tv.lowPowerMode',
     'tv.showPlayerSource',
     'tv.backgroundPlay',
     'tv.showTouchBackButton',
