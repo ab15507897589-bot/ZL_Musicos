@@ -29,6 +29,7 @@ import { useNavigationComponentDidAppear, useNavigationComponentDidDisappear } f
 import { useTVNavigationBack } from '@/utils/hooks/useTVNavigationBack'
 import { useTVRemoteActions } from '@/utils/hooks/useTVRemoteActions'
 import { dot, tvText } from './labels'
+import { QUALITY_OPTIONS, getMaxSupportedQuality, qualityLabel, qualityShortLabel } from './playerQuality'
 import { createTVTabs, getSourceName } from './utils'
 import type { TVTabPanelProps } from './tvTabShell'
 import { TV_CURRENT_VERSION, checkTVUpdate, consumePendingTVUpdateAction, downloadTVUpdate, getDownloadedTVUpdatePath, hasPendingTVUpdateAction, installTVUpdate, type PendingTVUpdateAction, type TVUpdateInfo } from './update'
@@ -67,25 +68,6 @@ const getUpdateErrorText = (err: unknown) => {
   return tvText.updateFailed
 }
 
-// 音乐音质四档（v1.9.23）：写 player.playQuality，核心链路按歌逐首自动降档（getPlayQuality）
-const QUALITY_OPTIONS: Array<{ q: LX.Quality, label: string, short: string }> = [
-  { q: '128k', label: '流畅 · 128K', short: '流畅' },
-  { q: '320k', label: '高清 · 320K', short: '高清' },
-  { q: 'flac', label: '无损 · FLAC', short: '无损' },
-  { q: 'flac24bit', label: 'Hi-Res · FLAC 24bit', short: 'Hi-Res' },
-]
-const qualityLabel = (q: LX.Quality) => QUALITY_OPTIONS.find(o => o.q == q)?.label ?? q
-const qualityShortLabel = (q: LX.Quality) => QUALITY_OPTIONS.find(o => o.q == q)?.short ?? q
-// 当前音源申报的最高音质：global.lx.qualityList 在源初始化时填充（只覆盖使用中的源），
-// 未安装/未初始化的源要切过去用一次才知道
-const getMaxSupportedQuality = (): LX.Quality | null => {
-  const all = new Set<LX.Quality>()
-  for (const qs of Object.values(global.lx.qualityList ?? {})) qs?.forEach(q => all.add(q))
-  for (let i = QUALITY_OPTIONS.length - 1; i >= 0; i--) {
-    if (all.has(QUALITY_OPTIONS[i].q)) return QUALITY_OPTIONS[i].q
-  }
-  return null
-}
 
 function TVSettings({
   componentId,
@@ -670,7 +652,7 @@ function TVSettings({
 
   // 音乐音质选择（v1.9.23）：选高档位后逐首自动匹配，取链失败同源降档重试、全败才换源
   const showQualityPicker = () => {
-    const maxQ = getMaxSupportedQuality()
+    const maxQ = getMaxSupportedQuality(global.lx.qualityList)
     showTVDialog({
       title: '音乐音质',
       message: maxQ
@@ -686,7 +668,7 @@ function TVSettings({
       ],
     })
   }
-  const maxSupportedQuality = getMaxSupportedQuality()
+  const maxSupportedQuality = getMaxSupportedQuality(global.lx.qualityList)
   const activeSource = useMemo(() => allSources.find(item => item.id === apiSource) ?? null, [allSources, apiSource])
   const sourceModalItems = useMemo<TVSourceManagerItem[]>(() => allSources.map(src => ({
     id: src.id,
