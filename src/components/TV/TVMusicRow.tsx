@@ -109,7 +109,7 @@ const TVMusicRow = forwardRef<any, Props>(({
               style={[
                 styles.art,
                 { backgroundColor: palette.coverSurface, borderColor: palette.line },
-                focused ? { backgroundColor: 'rgba(15,23,42,0.06)', borderColor: 'rgba(15,23,42,0.12)' } : null,
+                focused ? { backgroundColor: palette.subtleBg, borderColor: palette.border } : null,
               ]}
             >
               {resolvedImage
