@@ -8,6 +8,7 @@ import {
 import { langS2T, toNewMusicInfo, toOldMusicInfo } from '@/utils'
 import { assertApiSupport } from '@/utils/tools'
 import settingState from '@/store/setting/state'
+import playerState from '@/store/player/state'
 import { requestMsg } from '@/utils/message'
 import BackgroundTimer from 'react-native-background-timer'
 import { apis } from '@/utils/musicSdk/api-source'
@@ -529,12 +530,19 @@ export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRef
         rlyric: lyricInfo.rlyric ?? null,
         lxlyric: lyricInfo.lxlyric ?? null,
       }
+      // P7-d 关键修复：原实现这里传 `() => true`，后台译文任务**永不失效**。
+      // 快速切歌时旧任务继续跑 4 个平台的 HTTP，LyricResolver 的 inflight 累积，
+      // 抢带宽抢主线程 → 下一首取 URL/取词被挤在后面，用户看到「等几秒才开始播放」。
+      // 现在改为按曲目 id 判断：一旦切走，旧任务下次检查就早退，不再堆积。
+      const requestTrackId = musicInfo.id
       void resolveWithOwnBundle(musicInfo, ownBundle, {
         allowCrossSource: true,
         isRefresh,
         needTranslation: true,
-        isStillCurrent: () => true,
+        isStillCurrent: () => playerState.playMusicInfo.musicInfo?.id === requestTrackId,
       }).then((resolved) => {
+        // 拿到结果后再校验一次，防止极短窗口内的错误回灌
+        if (playerState.playMusicInfo.musicInfo?.id !== requestTrackId) return
         const tlyric = resolved.bundle.tlyric
         if (typeof tlyric !== 'string' || !tlyric.trim()) return
         onTranslationResolved?.({ tlyric, rlyric: resolved.bundle.rlyric ?? null })
