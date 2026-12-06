@@ -85,34 +85,126 @@ const TVPlayerQueueDrawer = ({
   const openedAtRef = useRef(0)
   /** 已请求滚动的行，避免同一行重复触达 */
   const lastScrolledRowRef = useRef(-1)
+  /**
+   * 当前可见范围（onViewableItemsChanged 维护）。
+   *
+   * P7-d 关键修复：上一版 `needsScrollToRow` 只 import 从未调用，
+   * 滚动只在打开抽屉时触发一次 → 之后光标靠 JS 一直往下走，
+   * 列表却停在原处不动（用户看到「只加载到 50 多首，下方空着」）。
+   */
+  const viewableRef = useRef({ first: 0, last: 0 })
+  /** 长按期间只记最新目标行，下一帧统一应用，避免每帧一次 setState */
+  const pendingRowRef = useRef<number | null>(null)
+  const flushRafRef = useRef<number | null>(null)
   const hasItems = queue.length > 0
 
   /**
-   * 只负责「要不要滚」，不负责落点。
+   * 请求把某行滚到锚点位。
    *
-   * 与 P4-d 的差别：上一版在这里手算 rowCenter / maxOffset / padding 夹紧；
-   * 现在直接交给 FlatList 的 viewPosition，由原生按真实测量定位。
+   * 只有「真的需要滚」时才调用（由 needsScrollToRow 判断），
+   * 且单步跟随不带动画（跟手），跨屏才带动画。
    */
-  const ensureRowVisible = useCallback((row: number) => {
+  const ensureRowVisible = useCallback((row: number, prevRow: number) => {
     const total = queueRef.current.length
     if (total <= 0) return
     if (row < 0 || row >= total) return
     if (lastScrolledRowRef.current === row) return
     lastScrolledRowRef.current = row
+    // 单步/邻行不做动画（跟手）；跨屏才动画（避免瞬移感）
+    const animated = Math.abs(row - prevRow) > 2
     try {
-      listRef.current?.scrollToIndex({ index: row, viewPosition: VIEW_POSITION, animated: true })
+      listRef.current?.scrollToIndex({ index: row, viewPosition: VIEW_POSITION, animated })
     } catch {
-      // getItemLayout 已提供，理论上不会失败；真失败就保持原位，不重试
+      // 落到 onScrollToIndexFailed 兜底
     }
   }, [])
 
-  /** 应用一次状态变更（同一对象说明没变，不 setState） */
+  /**
+   * 应用一次状态变更（同步版，供长度收口等非长按路径使用）。
+   *
+   * 只有选中行**快出可见区**才请求滚动——这就是 P4-d 缺失的那一环。
+   */
   const applyFocus = useCallback((next: QueueFocusState, changed: boolean) => {
     if (!changed) return
+    const prev = focusRef.current
     focusRef.current = next
     setFocus(next)
-    if (next.zone === 'list') ensureRowVisible(next.row)
+    if (next.zone !== 'list') return
+    const { first, last } = viewableRef.current
+    const visibleCount = last >= first ? last - first + 1 : 0
+    if (needsScrollToRow(next.row, first, visibleCount)) {
+      ensureRowVisible(next.row, prev.row)
+    }
   }, [ensureRowVisible])
+
+  /**
+   * 长按合并：把连续的方向键累积成一次应用。
+   *
+   * 长按时 Android 每帧送一次 repeat，若每帧都 setState + scrollToIndex，
+   * JS 线程会被压满、滚动请求互相取消 → 用户看到「慢慢一点点移动」。
+   * 这里只记最后一个目标行，rAF 合帧应用。
+   */
+  const scheduleFocusMove = useCallback((next: QueueFocusState, changed: boolean) => {
+    if (!changed) return
+    const prev = focusRef.current
+    focusRef.current = next
+    pendingRowRef.current = next.zone === 'list' ? next.row : null
+    if (flushRafRef.current != null) return
+    flushRafRef.current = requestAnimationFrame(() => {
+      flushRafRef.current = null
+      const target = focusRef.current
+      setFocus(target)
+      const row = pendingRowRef.current
+      pendingRowRef.current = null
+      if (row == null) return
+      const { first, last } = viewableRef.current
+      const visibleCount = last >= first ? last - first + 1 : 0
+      if (needsScrollToRow(row, first, visibleCount)) {
+        ensureRowVisible(row, prev.row)
+      }
+    })
+  }, [ensureRowVisible])
+
+  useEffect(() => {
+    return () => {
+      if (flushRafRef.current != null) cancelAnimationFrame(flushRafRef.current)
+      flushRafRef.current = null
+    }
+  }, [])
+
+  const handleViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: Array<{ index: number | null }> }) => {
+    if (!viewableItems.length) return
+    let first = Number.POSITIVE_INFINITY
+    let last = -1
+    for (const item of viewableItems) {
+      if (typeof item.index !== 'number') continue
+      if (item.index < first) first = item.index
+      if (item.index > last) last = item.index
+    }
+    if (last >= 0) viewableRef.current = { first, last }
+  }).current
+
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 10 }).current
+
+  /**
+   * scrollToIndex 失败兜底。
+   *
+   * P7-d 关键修复：缺这个回调时，index 超出已渲染窗口会静默失败，
+   * RN 内部滚动状态卡住 → 之后按返回键要等很久才响应。
+   * getItemLayout 已给固定行高，可以先按 offset 粗滚再重试精滚。
+   */
+  const handleScrollToIndexFailed = useCallback((info: { index: number, averageItemLength: number }) => {
+    const approxOffset = Math.max(0, info.averageItemLength * info.index)
+    try {
+      listRef.current?.scrollToOffset({ offset: approxOffset, animated: false })
+    } catch { /* ignore */ }
+    // 粗滚一帧后再精确定位；此时目标行大概率已挂载
+    setTimeout(() => {
+      try {
+        listRef.current?.scrollToIndex({ index: info.index, viewPosition: VIEW_POSITION, animated: false })
+      } catch { /* 仍失败则放弃，不停留在坏状态 */ }
+    }, 50)
+  }, [])
 
   // 队列长度变化：收口选中行（删除/清空/新增都会走到这里）
   useEffect(() => {
@@ -138,10 +230,11 @@ const TVPlayerQueueDrawer = ({
     focusRef.current = initial
     setFocus(initial)
     lastScrolledRowRef.current = -1
+    viewableRef.current = { first: 0, last: 0 }
     if (list.length > 0) {
       // 首帧布局完成后滚一次（viewPosition 同样交给原生）
       requestAnimationFrame(() => {
-        ensureRowVisible(initialRow)
+        ensureRowVisible(initialRow, initialRow)
       })
     }
 
@@ -224,7 +317,8 @@ const TVPlayerQueueDrawer = ({
         clearLongTimer()
         selectDownInside = false
         const move = moveQueueFocus(focusRef.current, eventType, queueRef.current.length, true)
-        applyFocus(move.next, move.changed)
+        // 长按合并：连续 repeat 只在下一帧统一应用一次，避免每帧 setState 压满 JS 线程
+        scheduleFocusMove(move.next, move.changed)
       }
     })
 
@@ -233,6 +327,14 @@ const TVPlayerQueueDrawer = ({
       componentId,
       handler: () => {
         if (isTVDialogVisible() || isTVPactModalVisible()) return false
+        // P7-d：退出前先取消待应用的合帧 + 清长按计时器，
+        // 否则关闭后还有一次 setState/scrollToIndex 在飞，表现为「按了返回要等一会」
+        if (flushRafRef.current != null) {
+          cancelAnimationFrame(flushRafRef.current)
+          flushRafRef.current = null
+        }
+        pendingRowRef.current = null
+        clearLongTimer()
         callbacksRef.current.onClose()
         return true
       },
@@ -244,7 +346,7 @@ const TVPlayerQueueDrawer = ({
       unsub()
       unregisterBack()
     }
-  }, [applyFocus, componentId, ensureRowVisible, visible])
+  }, [componentId, ensureRowVisible, scheduleFocusMove, visible])
 
   const selectedRow = focus.zone === 'list' ? focus.row : -1
   const currentKey = currentMusicId ?? ''
@@ -407,10 +509,18 @@ const TVPlayerQueueDrawer = ({
             // 行高固定且有 getItemLayout，FlatList 自己就能算准位置；
             // 这里不再监听 onScroll 做位置预测（P4-d 的 predictedYRef 已删）。
             extraData={extraData}
-            removeClippedSubviews
-            initialNumToRender={12}
-            maxToRenderPerBatch={8}
-            windowSize={9}
+            // P7-d：可见范围是「要不要滚」的判断依据（缺它 = 长按时光标走、列表不动）
+            onViewableItemsChanged={handleViewableItemsChanged}
+            viewabilityConfig={viewabilityConfig}
+            // P7-d：缺它时越界 scrollToIndex 静默失败并把内部状态卡死，返回键要等很久
+            onScrollToIndexFailed={handleScrollToIndexFailed}
+            // P7-d：removeClippedSubviews 与 scrollToIndex/焦点滚动在 TV 上冲突
+            // （被裁掉的行使 scrollToIndex 找不到目标，直接失败）。
+            // 189 首纯文本行内存开销可接受，用它换「长按能到底」。
+            removeClippedSubviews={false}
+            initialNumToRender={20}
+            maxToRenderPerBatch={12}
+            windowSize={15}
             updateCellsBatchingPeriod={32}
             contentContainerStyle={styles.listContent}
             ListEmptyComponent={(
