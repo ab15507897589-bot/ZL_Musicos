@@ -1,4 +1,4 @@
-import { forwardRef, memo, useEffect, useRef, type ComponentProps, type ComponentRef, type MutableRefObject } from 'react'
+import { forwardRef, memo, useEffect, useRef, type ComponentProps, type ComponentRef, type MutableRefObject, type ReactNode } from 'react'
 import { View, findNodeHandle, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native'
 import Focusable from './Focusable'
 import TVText from './TVText'
@@ -37,6 +37,13 @@ interface Props {
   blockDownOnInactiveTabs?: boolean
   /** 将当前激活 Tab 标记为 JS 焦点引擎安全兜底 preferred（防止空焦时误落第 0 项「推荐」） */
   jsPreferredActiveTab?: boolean
+  /**
+   * 顶栏最右侧的常驻插槽（P6：推荐页的「播放页」入口）。
+   * 放在这里而不是绝对定位叠在内容上，是为了让「顶栏 ⇄ 插槽 ⇄ 内容」的焦点接线是显式的。
+   */
+  trailing?: ReactNode
+  /** 插槽自身的句柄：最右 Tab 的 nextFocusRight 要指向它，否则按右会卡在 Tab 上 */
+  rightEdgeHandle?: number
 }
 
 const TabButton = forwardRef<any, Omit<ComponentProps<typeof Focusable>, 'children'> & { item: TVTabItem, active?: boolean, compact?: boolean, disablePressBlur?: boolean, palette: TVPalette }>(({ item, active, compact, disablePressBlur, palette, ...props }, ref) => (
@@ -90,6 +97,8 @@ const TVTopTabs = ({
   disablePressBlur,
   blockDownOnInactiveTabs,
   jsPreferredActiveTab,
+  trailing,
+  rightEdgeHandle,
 }: Props) => {
   const showTouchBack = useSettingValue('tv.showTouchBackButton')
   const palette = useTVTheme()
@@ -165,12 +174,17 @@ const TVTopTabs = ({
               }}
               nextFocusUp={selfHandle}
               nextFocusLeft={getHandle(index - 1) ?? selfHandle}
-              nextFocusRight={getHandle(index + 1) ?? selfHandle}
+              nextFocusRight={
+                index === items.length - 1 && rightEdgeHandle
+                  ? rightEdgeHandle
+                  : (getHandle(index + 1) ?? selfHandle)
+              }
               nextFocusDown={blockDownOnInactiveTabs && !isActive ? selfHandle : nextFocusDown}
             />
           )
         })}
       </View>
+      {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
     </View>
   )
 }
@@ -213,6 +227,11 @@ const styles: Record<string, ViewStyle | TextStyle> = {
   },
   tabsCompact: {
     gap: tvSize(4),
+  },
+  trailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: tvSize(6),
   },
   tab: {
     height: tvSize(46),
