@@ -180,6 +180,35 @@ export const tvText = {
   renameFailed: '\u6539\u540d\u5931\u8d25',
   // 改名时目标歌单已被删除（找不到原条目）
   songlistMissing: '\u8fd9\u4e2a\u6b4c\u5355\u5df2\u7ecf\u4e0d\u5b58\u5728\u4e86',
+  // ── P6：歌单页两行 + 历史歌单 + 播放页音质收藏 ──
+  songlistSectionMine: '收藏与导入',
+  songlistSectionHistory: '历史歌单',
+  songlistSectionMineHint: 'OK 打开 · 长按 OK 改名',
+  songlistSectionHistoryHint: '从推荐或搜索点进去并播放过的歌单 · 长按 OK 移除',
+  emptySonglistHistory: '还没有历史歌单',
+  emptySonglistHistoryHint: '在「推荐」或「搜索」里打开一个歌单并播放，它就会出现在这里；最多保留 20 个，重播自动置顶。',
+  historyRemove: '从历史移除',
+  historyRemoveConfirm: '只从历史列表里移除，不影响平台上的这个歌单。确定移除吗？',
+  historyRemoveDone: '已从历史移除',
+  historyClear: '清空历史歌单',
+  historyClearConfirm: '清空后历史歌单列表会变空，不影响已收藏的歌单。确定清空吗？',
+  historyClearDone: '已清空历史歌单',
+  // 播放页控制栏（P6 新增两钮）
+  controlFavorite: '收藏',
+  controlFavorited: '已收藏',
+  controlQuality: '音质',
+  qualityPanelTitle: '音乐音质',
+  qualityPanelHint: '选高档位后逐首自动匹配，不支持时自动降档',
+  qualityNow: '当前',
+  favoriteDone: '已收藏到「我的收藏」',
+  favoriteRemoved: '已取消收藏',
+  favoriteFailed: '收藏失败',
+  // 推荐页右上角常驻入口
+  openPlayer: '播放页',
+  openPlayerHint: '打开正在播放',
+  homePlayerHint: 'OK 播放/暂停 · → 进右侧歌单 · 顶部「播放页」随时打开',
+  homeSonglistHint: 'OK 打开歌单 · 从推荐点进去并播放后会记进「我的歌单 · 历史歌单」',
+  homeOpenPlayerBtn: '播放页',
 } as const
 
 export const dot = ' \u00b7 '
