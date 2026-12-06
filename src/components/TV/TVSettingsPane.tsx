@@ -1,7 +1,8 @@
 import { memo, type PropsWithChildren } from 'react'
 import { View, type TextStyle, type ViewStyle } from 'react-native'
 import TVText from './TVText'
-import { tvColors, tvSize, tvTokens } from '@/theme/tv'
+import { tvSize, tvTokens } from '@/theme/tv'
+import { useTVTheme } from '@/theme/tvTheme'
 
 interface Props {
   title: string
@@ -9,26 +10,26 @@ interface Props {
   style?: ViewStyle | ViewStyle[]
 }
 
-const TVSettingsPane = ({ title, subtitle, style, children }: PropsWithChildren<Props>) => (
-  <View style={[styles.root, style]}>
-    <TVText variant="sectionTitle">{title}</TVText>
-    {subtitle ? <TVText variant="caption" style={styles.subtitle}>{subtitle}</TVText> : null}
-    <View style={styles.body}>{children}</View>
-  </View>
-)
+const TVSettingsPane = ({ title, subtitle, style, children }: PropsWithChildren<Props>) => {
+  const palette = useTVTheme()
+  return (
+    <View style={[styles.root, { backgroundColor: palette.subtleBg, borderColor: palette.border }, style]}>
+      <TVText variant="sectionTitle">{title}</TVText>
+      {subtitle ? <TVText variant="caption" color={palette.dimText} style={styles.subtitle}>{subtitle}</TVText> : null}
+      <View style={styles.body}>{children}</View>
+    </View>
+  )
+}
 
 const styles: Record<string, ViewStyle | TextStyle> = {
   root: {
     borderRadius: tvTokens.radiusLg,
-    backgroundColor: 'rgba(255,255,255,0.09)',
     borderWidth: 1,
-    borderColor: tvColors.border,
     padding: tvSize(24),
     overflow: 'hidden',
   },
   subtitle: {
     marginTop: tvSize(7),
-    color: tvColors.dimText,
   },
   body: {
     marginTop: tvSize(20),
