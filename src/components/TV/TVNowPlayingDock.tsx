@@ -1,7 +1,8 @@
 import { memo, type PropsWithChildren } from 'react'
 import { View, type ViewStyle } from 'react-native'
 import TVText from './TVText'
-import { tvColors, tvSize } from '@/theme/tv'
+import { tvSize } from '@/theme/tv'
+import { useTVTheme } from '@/theme/tvTheme'
 
 interface Props {
   progressPercent: number
@@ -12,18 +13,22 @@ interface Props {
   controlsStyle?: ViewStyle | ViewStyle[]
 }
 
-const TVNowPlayingDock = ({ progressPercent, now, total, light = false, style, controlsStyle, children }: PropsWithChildren<Props>) => (
-  <View style={[styles.root, style]}>
-    <View style={[styles.progressTrack, light ? styles.progressTrackLight : null]}>
-      <View style={[styles.progressBar, light ? styles.progressBarLight : null, { width: `${Math.max(0, Math.min(progressPercent, 100))}%` }]} />
+const TVNowPlayingDock = ({ progressPercent, now, total, light = false, style, controlsStyle, children }: PropsWithChildren<Props>) => {
+  const palette = useTVTheme()
+  const clamped = `${Math.max(0, Math.min(progressPercent, 100))}%` as const
+  return (
+    <View style={[styles.root, style]}>
+      <View style={[styles.progressTrack, { backgroundColor: palette.trackOff }]}>
+        <View style={[styles.progressBar, { backgroundColor: palette.accent, width: clamped }]} />
+      </View>
+      <View style={styles.timeRow}>
+        <TVText variant="caption" color={light ? palette.dimText : undefined}>{now}</TVText>
+        <TVText variant="caption" color={light ? palette.dimText : undefined}>{total}</TVText>
+      </View>
+      <View style={[styles.controls, controlsStyle]}>{children}</View>
     </View>
-    <View style={styles.timeRow}>
-      <TVText variant="caption" color={light ? '#374151' : undefined}>{now}</TVText>
-      <TVText variant="caption" color={light ? '#374151' : undefined}>{total}</TVText>
-    </View>
-    <View style={[styles.controls, controlsStyle]}>{children}</View>
-  </View>
-)
+  )
+}
 
 const styles: Record<string, ViewStyle> = {
   root: {
@@ -33,19 +38,11 @@ const styles: Record<string, ViewStyle> = {
   progressTrack: {
     height: tvSize(4),
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.18)',
     overflow: 'hidden',
-  },
-  progressTrackLight: {
-    backgroundColor: 'rgba(15,23,42,0.12)',
   },
   progressBar: {
     height: '100%',
     borderRadius: 999,
-    backgroundColor: tvColors.text,
-  },
-  progressBarLight: {
-    backgroundColor: '#007AFF',
   },
   timeRow: {
     flexDirection: 'row',
