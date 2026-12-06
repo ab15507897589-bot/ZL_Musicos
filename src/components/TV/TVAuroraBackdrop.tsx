@@ -1,7 +1,8 @@
-﻿import { memo, useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { Animated, Easing, StyleSheet, useWindowDimensions } from 'react-native'
 import { buildAuroraPalette } from '@/screens/TV/playerAurora'
 import { useTVTheme } from '@/theme/tvTheme'
+import { useSettingValue } from '@/store/setting/hook'
 
 interface Props {
   dominantColor?: string | null
@@ -23,6 +24,8 @@ interface Props {
 const TVAuroraBackdrop = ({ dominantColor, isLight = false, isPlaying = true, intensity = 'normal' }: Props) => {
   const { width, height } = useWindowDimensions()
   const palette = useTVTheme()
+  // P7-f：性能模式。低端盒子开启后只画 2 个光球且关闭呼吸动画
+  const lowPower = !!useSettingValue('tv.lowPowerMode')
   const aurora = useMemo(
     () => buildAuroraPalette({
       themeCanvas: palette.playerCanvas,
@@ -59,7 +62,7 @@ const TVAuroraBackdrop = ({ dominantColor, isLight = false, isPlaying = true, in
 
   // 鍥涢鍏夌悆鎸変簰璐ㄥ懆鏈熺紦鎱㈡祦鍔紝鎾斁鏃舵祦鍔ㄣ€佹殏鍋滄椂闈欒哀鍋滈┗鐪?GPU
   useEffect(() => {
-    if (!isPlaying) return
+    if (!isPlaying || lowPower) return
     const makeLoop = (val: Animated.Value, duration: number) => Animated.loop(
       Animated.sequence([
         Animated.timing(val, { toValue: 1, duration, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
@@ -69,14 +72,14 @@ const TVAuroraBackdrop = ({ dominantColor, isLight = false, isPlaying = true, in
     const loops = [
       makeLoop(driftA, 13000),
       makeLoop(driftB, 17500),
-      makeLoop(driftC, 21000),
-      makeLoop(driftD, 25500),
+      // P7-f 性能模式只画 2 光球，另外两个不再需要动画
+      ...(lowPower ? [] : [makeLoop(driftC, 21000), makeLoop(driftD, 25500)]),
     ]
     loops.forEach(loop => { loop.start() })
     return () => {
       loops.forEach(loop => { loop.stop() })
     }
-  }, [driftA, driftB, driftC, driftD, isPlaying])
+  }, [driftA, driftB, driftC, driftD, isPlaying, lowPower])
 
   const longEdge = Math.max(width, height, 960)
   const orbLarge = Math.round(longEdge * 0.86)
@@ -137,38 +140,42 @@ const TVAuroraBackdrop = ({ dominantColor, isLight = false, isPlaying = true, in
           },
         ]}
       />
-      <Animated.Image
-        source={require('@/resources/images/aurora_orb.png')}
-        resizeMode="contain"
-        style={[
-          styles.orb,
-          {
-            width: orbMedium,
-            height: orbMedium,
-            left: width * 0.14,
-            bottom: -orbMedium * 0.36,
-            tintColor: aurora.orb3,
-            opacity: scaleOpacity(0.46),
-            transform: [{ translateX: tx3 }, { translateY: ty3 }, { scale: sc3 }],
-          },
-        ]}
-      />
-      <Animated.Image
-        source={require('@/resources/images/aurora_orb.png')}
-        resizeMode="contain"
-        style={[
-          styles.orb,
-          {
-            width: orbMedium,
-            height: orbMedium,
-            right: width * 0.08,
-            bottom: -orbMedium * 0.32,
-            tintColor: aurora.orb4,
-            opacity: scaleOpacity(0.40),
-            transform: [{ translateX: tx4 }, { translateY: ty4 }, { scale: sc4 }],
-          },
-        ]}
-      />
+      {lowPower ? null : (
+        <>
+          <Animated.Image
+            source={require('@/resources/images/aurora_orb.png')}
+            resizeMode="contain"
+            style={[
+              styles.orb,
+              {
+                width: orbMedium,
+                height: orbMedium,
+                left: width * 0.14,
+                bottom: -orbMedium * 0.36,
+                tintColor: aurora.orb3,
+                opacity: scaleOpacity(0.46),
+                transform: [{ translateX: tx3 }, { translateY: ty3 }, { scale: sc3 }],
+              },
+            ]}
+          />
+          <Animated.Image
+            source={require('@/resources/images/aurora_orb.png')}
+            resizeMode="contain"
+            style={[
+              styles.orb,
+              {
+                width: orbMedium,
+                height: orbMedium,
+                right: width * 0.08,
+                bottom: -orbMedium * 0.32,
+                tintColor: aurora.orb4,
+                opacity: scaleOpacity(0.40),
+                transform: [{ translateX: tx4 }, { translateY: ty4 }, { scale: sc4 }],
+              },
+            ]}
+          />
+        </>
+      )}
     </Animated.View>
   )
 }
