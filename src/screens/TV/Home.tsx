@@ -2,8 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type Component
 import { ScrollView, View, findNodeHandle, type ViewStyle } from 'react-native'
 import TVAppleScaffold from '@/components/TV/TVAppleScaffold'
 import TVTopTabs from '@/components/TV/TVTopTabs'
-import TVHeroShelf from '@/components/TV/TVHeroShelf'
-import TVShelf from '@/components/TV/TVShelf'
+import TVHomePlayerPanel from '@/components/TV/TVHomePlayerPanel'
 import TVPosterCard from '@/components/TV/TVPosterCard'
 import TVButton from '@/components/TV/TVButton'
 import TVText from '@/components/TV/TVText'
@@ -32,6 +31,7 @@ import {
   pushTVQueueScreen,
 } from '@/navigation/navigation'
 import { createTVTabs, getSourceName } from './utils'
+import { buildGridFocusProps, resolveGridNeighbors } from './songlistGridFocus'
 import { dot, tvText } from './labels'
 import { getData } from '@/plugins/storage'
 import { isTVDialogVisible, showTVDialog } from '@/components/TV/TVDialog'
@@ -132,12 +132,14 @@ function TVHome({ componentId }: { componentId: string }) {
   // ── 「推荐」Tab 自身状态（保留在宿主，切走再回来零闪烁秒出） ──────────────
   const [songlists, setSonglists] = useState<ListInfoItem[]>([])
   const playFocus = useTVFocusRef()
-  const queueFocus = useTVFocusRef()
-  const searchFocus = useTVFocusRef()
-  const firstCardFocus = useTVFocusRef()
   const contentScrollRef = useRef<ComponentRef<typeof ScrollView>>(null)
   const cardRefs = useRef<FocusRefMap>({})
-  const sectionOffsetRef = useRef({ hero: 0, songlists: 0, songlistsHeight: 0 })
+  // P6 推荐页两栏：右栏是唯一可滚动区（网格），这里记它的滚动位移/可视高度/网格顶/卡片盒子，
+  // 供「聚焦即滚动」把焦点卡片所在整排露出来（与 MyList 同款做法，不再有 hero 锚点计算）
+  const rightGridTopRef = useRef(0)
+  const rightCardBoxes = useRef<Record<string, { y: number, height: number }>>({})
+  const [songlistCols, setSonglistCols] = useState(3)
+  const playerEntryFocus = useTVFocusRef()
   const scrollYRef = useRef(0)
   const viewportHRef = useRef(0)
   const mountedRef = useRef(true)
@@ -254,15 +256,16 @@ function TVHome({ componentId }: { componentId: string }) {
     }
   }, [clearFocusRetryTimer, clearTabSwitchTimer, focusContentPrimary, queueFocusRefresh])
 
-  // 「推荐」Tab 激活时同步上报 Hero 首钮作为内容区入口焦点，并注册回顶滚动回调
-  const scrollToHero = useCallback((animated = true) => {
+  // 「推荐」Tab 激活时同步上报左栏播放器主按钮作为内容区入口焦点，并注册回顶滚动回调
+  // （P6：首页只剩右栏可滚，回顶＝右栏滚到 0）
+  const scrollToTop = useCallback((animated = true) => {
     scrollYRef.current = 0
     contentScrollRef.current?.scrollTo({ y: 0, animated })
   }, [])
 
   useEffect(() => {
     if (activeTab !== 'home') return
-    scrollTopCallbackRef.current = () => { scrollToHero(true) }
+    scrollTopCallbackRef.current = () => { scrollToTop(true) }
     const reportHomePrimary = () => {
       const node = playFocus.ref.current as FocusNode
       if (node) handlePrimaryFocusNodeChange(node)
@@ -276,7 +279,7 @@ function TVHome({ componentId }: { componentId: string }) {
       clearTimeout(timer)
       if (activeTabRef.current !== 'home') scrollTopCallbackRef.current = null
     }
-  }, [activeTab, handlePrimaryFocusNodeChange, playFocus.ref, queueFocusRefresh, scrollToHero])
+  }, [activeTab, handlePrimaryFocusNodeChange, playFocus.ref, queueFocusRefresh, scrollToTop])
 
   const handleAcceptPact = useCallback(() => {
     pactAcceptedRef.current = true
@@ -569,54 +572,48 @@ function TVHome({ componentId }: { componentId: string }) {
   }, [songlistSource, sortId])
 
   // 性能关键：ref 回调必须保持稳定引用，并且只在「节点真的换了」时才触发刷新。
+  // P6：内容区首焦点固定是左栏播放器主按钮（由 TVHomePlayerPanel 的 onPrimaryReady 上报），
+  // 不再让「右列第一张卡」去抢 syncFirst —— 两处同时上报会让冷启动首落点随机跳。
   const cardRefCallbacks = useRef<Record<string, (node: FocusNode) => void>>({})
   const notifiedCardNodes = useRef<Record<string, FocusNode>>({})
 
-  const getCardRefCallback = (key: string, syncFirst = false) => {
-    const cacheKey = `${key}_${syncFirst ? 1 : 0}`
-    let callback = cardRefCallbacks.current[cacheKey]
+  const getCardRefCallback = (key: string) => {
+    let callback = cardRefCallbacks.current[key]
     if (!callback) {
       callback = (node: FocusNode) => {
         cardRefs.current[key] = node
         if (!node) return
-        const needSyncFirst = syncFirst && firstCardFocus.ref.current !== node
-        if (needSyncFirst) firstCardFocus.ref.current = node as any
         const freshNode = notifiedCardNodes.current[key] !== node
         if (freshNode) notifiedCardNodes.current[key] = node
-        if (freshNode || needSyncFirst) queueFocusRefresh()
+        if (freshNode) queueFocusRefresh()
       }
-      cardRefCallbacks.current[cacheKey] = callback
+      cardRefCallbacks.current[key] = callback
     }
     return callback
   }
   const getActiveTabHandle = () => (activeTabFocus.current ? findNodeHandle(activeTabFocus.current) : null)
   const getCardHandle = (key?: string | null) => (key && cardRefs.current[key] ? findNodeHandle(cardRefs.current[key]) : null)
-  const scrollToSonglists = useCallback((animated = true) => {
+  /**
+   * 右栏「聚焦即滚动」：把焦点卡片所在的【整排】露出来。
+   *
+   * 卡片是 grid 的直接子节点，onLayout.y 相对 grid；grid 又在右栏 ScrollView 内容顶，
+   * 所以真实位置 = 网格顶（rightGridTopRef） + 卡片 y。
+   */
+  const revealSonglistRow = useCallback((key: string) => {
     const scroller = contentScrollRef.current
-    if (!scroller) return
-    const top = sectionOffsetRef.current.songlists
-    const height = sectionOffsetRef.current.songlistsHeight
+    const box = rightCardBoxes.current[key]
     const viewport = viewportHRef.current
-    const margin = tvSize(14)
-    if (viewport > 0 && height > 0) {
-      const bottom = top + height
-      const y = scrollYRef.current
-      if (bottom > y + viewport - margin) {
-        const targetY = Math.min(Math.max(0, top - margin), Math.max(0, bottom - viewport + margin))
-        scroller.scrollTo({ y: targetY, animated })
-      } else if (top < y + margin) {
-        scroller.scrollTo({ y: Math.max(0, top - margin), animated })
-      }
-      return
+    if (!scroller || !box || viewport <= 0) return
+    const margin = tvSize(12)
+    const rowTop = rightGridTopRef.current + box.y
+    const rowBottom = rowTop + box.height
+    const y = scrollYRef.current
+    if (rowBottom > y + viewport - margin) {
+      scroller.scrollTo({ y: rowBottom - viewport + margin, animated: true })
+    } else if (rowTop < y + margin) {
+      scroller.scrollTo({ y: Math.max(0, rowTop - margin), animated: true })
     }
-    scroller.scrollTo({ y: Math.max(0, top - margin), animated })
   }, [])
-  const handleHeroFocusChange = useCallback((focused: boolean) => {
-    if (focused) scrollToHero()
-  }, [scrollToHero])
-  const handleSonglistFocusChange = useCallback((focused: boolean) => {
-    if (focused) scrollToSonglists()
-  }, [scrollToSonglists])
 
   // 进入二级页（播放页 / 详情页 / 歌手页 / 播放列表 / 改名页）前记住原焦点，退回主壳时原位无损恢复
   useNavigationComponentDidDisappear(componentId, useCallback(() => {
@@ -650,7 +647,7 @@ function TVHome({ componentId }: { componentId: string }) {
   }, [componentId, focusContentPrimary, queueFocusRefresh, readBoardSource]))
 
   const openSonglist = (songlist: ListInfoItem) => {
-    pushTVDetailScreen(componentId, { type: 'songlist', id: songlist.id, source: songlist.source, title: songlist.name, subtitle: songlist.desc ?? songlist.author, songlist })
+    pushTVDetailScreen(componentId, { type: 'songlist', id: songlist.id, source: songlist.source, title: songlist.name, subtitle: songlist.desc ?? songlist.author, songlist, from: 'home' })
   }
 
   const tabs = useMemo(
@@ -658,15 +655,45 @@ function TVHome({ componentId }: { componentId: string }) {
     [activeTab, componentId, handleTopTabPress],
   )
 
-  const heroTitle = musicInfo.name || tvText.livingRoom
-  const heroSubtitle = musicInfo.id
-    ? `${musicInfo.singer || tvText.unknownSinger}${dot}${isPlay ? tvText.playing : tvText.paused}`
-    : tvText.allMusicDesc
-  const hasSonglists = songlists.length > 0
-  const heroNextDownHandle = hasSonglists ? (firstCardFocus.getNodeHandle() ?? undefined) : undefined
-  const playHandle = playFocus.getNodeHandle() ?? undefined
-  const queueHandle = queueFocus.getNodeHandle() ?? undefined
-  const searchHandle = searchFocus.getNodeHandle() ?? undefined
+  // P6 推荐页派生值
+  const songlistKeyOf = (item: ListInfoItem) => `songlist_${item.source}_${item.id}`
+  const panelPrimaryHandle = playFocus.getNodeHandle() ?? undefined
+  const firstSonglistHandle = songlists.length ? (getCardHandle(songlistKeyOf(songlists[0])) ?? undefined) : undefined
+  const playerEntryHandle = playerEntryFocus.getNodeHandle() ?? undefined
+
+  /**
+   * 右栏歌单卡的卡内导航。
+   *
+   * - 行内左右按网格走（纯逻辑在 songlistGridFocus.ts）
+   * - 行间上下按同列跨行；第一行按上 → 顶栏当前 Tab
+   * - 行首按左 → 左栏播放器主按钮（显式接线，不靠几何猜）
+   */
+  const songlistFocusProps = (index: number) => {
+    const key = songlistKeyOf(songlists[index])
+    return buildGridFocusProps({
+      neighbors: resolveGridNeighbors({ index, total: songlists.length, cols: songlistCols }),
+      getLocalHandle: (i) => getCardHandle(songlistKeyOf(songlists[i])),
+      selfHandle: getCardHandle(key),
+      crossRowUp: getActiveTabHandle(),
+      crossRowDown: null,
+      edgeLeft: panelPrimaryHandle,
+      edgeRight: null,
+    })
+  }
+
+  const handlePanelTogglePlay = () => {
+    if (musicInfo.id) togglePlay()
+    else switchActiveTab('search', { focusContent: true })
+  }
+  const handleOpenPlayer = () => {
+    pushTVPlayerScreen(componentId)
+  }
+  const handleOpenQueue = () => {
+    pushTVQueueScreen(componentId)
+  }
+  const handleSearchSong = () => {
+    switchActiveTab('search', { focusContent: true })
+  }
 
   const handlePendingSearchConsumed = useCallback(() => {
     setPendingSearchKeyword(null)
@@ -678,7 +705,7 @@ function TVHome({ componentId }: { componentId: string }) {
         <TVTopTabs
           items={tabs}
           activeId={activeTab}
-          nextFocusDown={contentPrimaryHandle ?? playHandle}
+          nextFocusDown={contentPrimaryHandle ?? panelPrimaryHandle}
           activeTabRef={activeTabFocus as any}
           tabRefsMap={tabRefsMap as any}
           onActiveTabReady={queueFocusRefresh}
@@ -687,44 +714,98 @@ function TVHome({ componentId }: { componentId: string }) {
           disablePressBlur
           blockDownOnInactiveTabs
           jsPreferredActiveTab
+          rightEdgeHandle={playerEntryHandle}
+          trailing={(
+            <TVButton
+              ref={playerEntryFocus.ref as any}
+              label={tvText.openPlayer}
+              tone="dark"
+              onPress={() => { pushTVPlayerScreen(componentId) }}
+              nextFocusUp={playerEntryHandle}
+              nextFocusLeft={getActiveTabHandle() ?? playerEntryHandle}
+              nextFocusRight={playerEntryHandle}
+              nextFocusDown={firstSonglistHandle ?? panelPrimaryHandle ?? playerEntryHandle}
+            />
+          )}
         />
 
         {activeTab === 'home' ? (
-          <ScrollView
-            ref={contentScrollRef}
-            showsVerticalScrollIndicator={false}
-            scrollEventThrottle={16}
-            onScroll={event => { scrollYRef.current = event.nativeEvent.contentOffset.y }}
-            onLayout={event => { viewportHRef.current = event.nativeEvent.layout.height }}
-          >
-            <View onLayout={event => { sectionOffsetRef.current.hero = event.nativeEvent.layout.y }}>
-              <TVHeroShelf kicker={tvText.todayRecommend} title={heroTitle} subtitle={heroSubtitle} image={musicInfo.pic}>
-                <TVButton ref={playFocus.ref as any} label={musicInfo.id ? '查看详情' : tvText.viewSonglists} tone="dark" onFocus={() => { scrollToHero() }} onTVFocusChange={handleHeroFocusChange} onPress={() => {
-                  if (musicInfo.id) { pushTVPlayerScreen(componentId); return }
-                  switchActiveTab('mylist', { focusContent: true })
-                }} nextFocusUp={getActiveTabHandle() ?? playHandle} nextFocusLeft={playHandle} nextFocusRight={queueHandle ?? searchHandle ?? playHandle} nextFocusDown={hasSonglists ? heroNextDownHandle : playHandle} />
-                <TVButton ref={queueFocus.ref as any} label={tvText.playlist} tone="dark" onFocus={() => { scrollToHero() }} onTVFocusChange={handleHeroFocusChange} onPress={() => { pushTVQueueScreen(componentId) }} nextFocusUp={getActiveTabHandle() ?? queueHandle} nextFocusLeft={playHandle ?? queueHandle} nextFocusRight={searchHandle ?? queueHandle} nextFocusDown={hasSonglists ? heroNextDownHandle : queueHandle} />
-                <TVButton ref={searchFocus.ref as any} label={tvText.searchSong} tone="dark" onFocus={() => { scrollToHero() }} onTVFocusChange={handleHeroFocusChange} onPress={() => { switchActiveTab('search', { focusContent: true }) }} nextFocusUp={getActiveTabHandle() ?? searchHandle} nextFocusLeft={queueHandle ?? playHandle ?? searchHandle} nextFocusRight={searchHandle} nextFocusDown={hasSonglists ? heroNextDownHandle : searchHandle} />
-              </TVHeroShelf>
+          <View style={styles.homeRow}>
+            <View style={styles.homeLeft}>
+              <TVHomePlayerPanel
+                hasMusic={!!musicInfo.id}
+                isPlay={isPlay}
+                name={musicInfo.name}
+                singer={musicInfo.singer}
+                pic={musicInfo.pic}
+                primaryRef={playFocus}
+                onPrimaryReady={handlePrimaryFocusNodeChange}
+                onTogglePlay={handlePanelTogglePlay}
+                onOpenPlayer={handleOpenPlayer}
+                onOpenQueue={handleOpenQueue}
+                onSearch={handleSearchSong}
+                nextFocusUp={getActiveTabHandle() ?? undefined}
+                crossRightHandle={firstSonglistHandle}
+              />
             </View>
 
-            <View onLayout={event => {
-              sectionOffsetRef.current.songlists = event.nativeEvent.layout.y
-              sectionOffsetRef.current.songlistsHeight = event.nativeEvent.layout.height
-            }}
-            >
-              <TVShelf title={tvText.recommendSonglist} subtitle={songlistSource ? `${getSourceName(songlistSource)}` : tvText.loading}>
-                {songlists.map((item, index) => {
-                  const key = `songlist_${item.source}_${item.id}`
-                  const nextKey = songlists[index + 1] ? `songlist_${songlists[index + 1].source}_${songlists[index + 1].id}` : null
-                  const prevKey = songlists[index - 1] ? `songlist_${songlists[index - 1].source}_${songlists[index - 1].id}` : null
-                  const selfHandle = getCardHandle(key) ?? undefined
-                  return <TVPosterCard key={key} ref={getCardRefCallback(key, index === 0) as any} title={item.name} subtitle={item.author || tvText.songlist} meta={item.play_count ? `${item.play_count}` : tvText.openSonglist} image={item.img} size="medium" tint={index % 2 ? tvColors.purple : tvColors.primary} onFocus={() => { scrollToSonglists() }} onTVFocusChange={handleSonglistFocusChange} onPress={() => { openSonglist(item) }} nextFocusUp={playHandle ?? getActiveTabHandle() ?? selfHandle} nextFocusLeft={getCardHandle(prevKey) ?? selfHandle} nextFocusRight={getCardHandle(nextKey) ?? selfHandle} nextFocusDown={selfHandle} />
-                })}
-              </TVShelf>
+            <View style={styles.homeRight}>
+              <View style={styles.homeRightHeader}>
+                <TVText variant="sectionTitle">{tvText.recommendSonglist}</TVText>
+                <TVText variant="caption" color={palette.dimText}>
+                  {songlistSource ? `${getSourceName(songlistSource)}${dot}${songlists.length} 个` : tvText.loading}
+                </TVText>
+              </View>
+              <TVText variant="caption" color={palette.dimText} style={styles.homeRightHint}>{tvText.homeSonglistHint}</TVText>
+              <ScrollView
+                ref={contentScrollRef}
+                showsVerticalScrollIndicator={false}
+                scrollEventThrottle={16}
+                style={styles.homeRightScroll}
+                onScroll={event => { scrollYRef.current = event.nativeEvent.contentOffset.y }}
+                onLayout={event => { viewportHRef.current = event.nativeEvent.layout.height }}
+              >
+                <View
+                  style={styles.homeGrid}
+                  onLayout={event => {
+                    rightGridTopRef.current = event.nativeEvent.layout.y
+                    const usableW = Math.max(0, event.nativeEvent.layout.width - 2)
+                    const minCardW = tvSize(188)
+                    const gap = tvSize(18)
+                    const nextCols = Math.max(2, Math.floor((usableW + gap) / (minCardW + gap)))
+                    setSonglistCols(prev => (prev === nextCols ? prev : nextCols))
+                  }}
+                >
+                  {songlists.map((item, index) => {
+                    const key = songlistKeyOf(item)
+                    return (
+                      <TVPosterCard
+                        key={key}
+                        ref={getCardRefCallback(key) as any}
+                        title={item.name}
+                        subtitle={item.author || tvText.songlist}
+                        meta={item.play_count ? item.play_count : tvText.openSonglist}
+                        image={item.img}
+                        size="medium"
+                        tint={index % 2 ? tvColors.purple : tvColors.primary}
+                        onPress={() => { openSonglist(item) }}
+                        onFocus={() => { revealSonglistRow(key) }}
+                        onLayout={event => {
+                          const { y, height } = event.nativeEvent.layout
+                          const prev = rightCardBoxes.current[key]
+                          if (!prev || prev.y !== y || prev.height !== height) {
+                            rightCardBoxes.current[key] = { y, height }
+                          }
+                        }}
+                        {...songlistFocusProps(index)}
+                      />
+                    )
+                  })}
+                </View>
+                <View style={styles.bottomSpace} />
+              </ScrollView>
             </View>
-            <View style={styles.bottomSpace} />
-          </ScrollView>
+          </View>
         ) : null}
 
         {/*
@@ -808,6 +889,14 @@ function TVHome({ componentId }: { componentId: string }) {
 
 const styles: Record<string, ViewStyle | any> = {
   screenRoot: { flex: 1 },
+  // P6 推荐页：左播放器 38% / 右歌单 62%
+  homeRow: { flex: 1, flexDirection: 'row', gap: tvSize(22) },
+  homeLeft: { width: '38%', minWidth: tvSize(320) },
+  homeRight: { flex: 1, minWidth: 0 },
+  homeRightHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: tvSize(12) },
+  homeRightHint: { marginTop: tvSize(6), marginBottom: tvSize(12) },
+  homeRightScroll: { flex: 1 },
+  homeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: tvSize(18) },
   // 保活容器：占满内容区，靠 display 而不是条件渲染控制显隐
   tabKeepAlive: { flex: 1 },
   bottomSpace: { height: 60 },
