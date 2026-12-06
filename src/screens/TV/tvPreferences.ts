@@ -45,6 +45,7 @@ export type TVPreferenceKey =
   | 'player.isShowLyricRoma'
   // v1.9.33 新增：主题配色方案（5 套，与明暗叠加）
   | 'tv.themeColor'
+  | 'tv.lowPowerMode'
 
 export interface TVPreferenceItem {
   key: TVPreferenceKey
@@ -85,6 +86,11 @@ export const TV_PREFERENCE_GROUPS: TVPreferenceGroup[] = [
         kind: 'fullscreenLyricSize',
         title: '全屏歌词字号',
         desc: '控制播放页全屏歌词的文字大小（全屏歌词中也可按 ↓ 或菜单键随时调节，实时生效）；特大与巨幕自动切为 3 行防裁切',
+      },
+      {
+        key: 'tv.lowPowerMode',
+        title: '性能模式',
+        desc: '开启后流光背景降为 2 个光球并关闭呼吸动画，明显降低 GPU 负载；低端电视盒子遥控卡顿时再开',
       },
       {
         key: 'tv.showPlayerSource',
