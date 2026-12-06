@@ -21,6 +21,7 @@ import { getBoardCovers, getCachedBoardCover } from '@/core/boardCovers'
 import { getListDetail as getSonglistDetail, getListDetailAll as getSonglistDetailAll } from '@/core/songlist'
 import { extractPrimarySingerName, getTVAlbumDetail } from '@/core/tvSinger'
 import { getTVUserListCovers, saveTVUserListCover } from '@/core/tvListCovers'
+import { recordTVSonglistHistory } from '@/core/tvSonglistHistory'
 import { addListMusics, createUserList, getListMusics, removeListMusics, setTempList } from '@/core/list'
 import { useMyList } from '@/store/list/hook'
 import { useSettingValue } from '@/store/setting/hook'
@@ -355,6 +356,31 @@ function TVDetail({ componentId, payload }: Props) {
     listRef.current?.scrollToOffset({ offset: index === 0 ? 0 : Math.max(0, index * ITEM_STRIDE - ITEM_STRIDE), animated: true })
   }
 
+  /**
+   * P6 历史歌单埋点（唯一入口）。
+   *
+   * 判据三连：
+   * 1. 只记 payload.type === 'songlist' —— 榜单/专辑/我的歌单不进历史；
+   * 2. 只记 payload.from === 'home' | 'search' —— 用户从推荐或搜索点进来的；
+   * 3. 只在播放调用点之后调用 —— 打开详情看一眼不算「播放过」。
+   *
+   * 顺手把详情页已加载到的封面/作者一起带上，历史卡片就不用再联网取图。
+   */
+  const recordPlayedSonglist = useCallback(() => {
+    if (payload.type !== 'songlist') return
+    if (payload.from !== 'home' && payload.from !== 'search') return
+    const cover = detailMeta.cover ?? payload.songlist.img ?? null
+    const author = detailMeta.author || payload.songlist.author || undefined
+    void recordTVSonglistHistory({
+      id: payload.id,
+      source: payload.source,
+      name: payload.title || payload.songlist.name,
+      author,
+      cover,
+      playCount: detailMeta.playCount || payload.songlist.play_count || undefined,
+    }).catch(() => { })
+  }, [detailMeta.author, detailMeta.cover, detailMeta.playCount, payload])
+
   // 「播放全部」或长按「从此首起播全部」：将整张歌单/榜单装入播放列表并开始播放
   const handlePlayAll = async(index = 0) => {
     if (!list.length || playingGuardRef.current) return
@@ -368,6 +394,9 @@ function TVDetail({ componentId, payload }: Props) {
       const snapshot = [...list]
       await setTempList(listId, snapshot)
       await playList(LIST_IDS.TEMP, index)
+      // P6 历史歌单：只有「从推荐/搜索点进来」的歌单 + 真的播放了才记录。
+      // 顺序放在 playList 之后（先播再记），且不 await，绝不阻塞进入播放页。
+      recordPlayedSonglist()
       pushTVPlayerScreen(componentId)
       // 在线榜单 / 歌单后台静默补齐剩余分页到播放队列，不阻塞播放器进入
       if (payload.type === 'board' || payload.type === 'songlist') {
@@ -398,6 +427,8 @@ function TVDetail({ componentId, payload }: Props) {
       }
       await playList(LIST_IDS.TEMP, playIndex)
       if (!mountedRef.current) return
+      // 单曲起播同样算「在这个歌单里播放过」，历史歌单也记一笔（守卫在 recordPlayedSonglist 里）
+      recordPlayedSonglist()
       pushTVPlayerScreen(componentId)
     } finally {
       playingGuardRef.current = false
