@@ -150,9 +150,15 @@ function TVPlayer({ componentId }: { componentId: string }) {
     }).catch(() => { })
     return () => { alive = false }
   }, [musicInfo.pic])
+  // P7-c：流光背景底色/色相跟主题走，封面主色只作为同色系温度的微调
   const auroraPalette = useMemo(
-    () => buildAuroraPalette(dominant, isLightTheme),
-    [dominant, isLightTheme],
+    () => buildAuroraPalette({
+      themeCanvas: palette.playerCanvas,
+      themeAccent: palette.accent,
+      dominantColor: dominant,
+      isLight: isLightTheme,
+    }),
+    [dominant, isLightTheme, palette],
   )
   // 预解析当前曲目的逐字歌词（WY YRC / KG KRC / KW LRCX）；无逐字数据时按自然节奏平滑合成
   const parsedWordLines = useMemo(
@@ -303,18 +309,18 @@ function TVPlayer({ componentId }: { componentId: string }) {
 
   return (
     <TVAppleScaffold image={null} immersive themeMode={isLightTheme ? 'light' : 'dark'} contentStyle={styles.scaffoldContent}>
-      <View style={[styles.playbackBackdrop, { backgroundColor: auroraPalette.baseBg }]}>
+      <View style={[styles.playbackBackdrop, { backgroundColor: palette.playerCanvas }]}>
         {musicInfo.pic ? (
           <ImageBackground source={{ uri: musicInfo.pic, headers: defaultHeaders }} blurRadius={appleLayout.backdropBlur} resizeMode="cover" style={[styles.backdropImage, isLightTheme ? styles.backdropImageLight : null, { left: -appleLayout.backdropInsetX, right: -appleLayout.backdropInsetX, top: -appleLayout.backdropInsetY, bottom: -appleLayout.backdropInsetY }]}>
-            <View style={[styles.backdropImageScrim, isLightTheme ? styles.backdropImageScrimLight : null]} />
+            <View style={[styles.backdropImageScrim, { backgroundColor: palette.playerScrim }]} />
           </ImageBackground>
         ) : null}
         <TVAuroraBackdrop dominantColor={dominant} isLight={isLightTheme} isPlaying={isPlay && !fullscreenLyrics} intensity="normal" />
         {isLightTheme ? (
-          <View style={styles.backdropLightWash} />
+          <View style={[styles.backdropLightWash, { backgroundColor: palette.playerWash }]} />
         ) : (
           <>
-            <View style={styles.backdropDeepWash} />
+            <View style={[styles.backdropDeepWash, { backgroundColor: palette.playerWash }]} />
             <TVFadeOverlay height={tvSize(170)} peak={0.30} direction="down" />
             <TVFadeOverlay height={tvSize(300)} peak={0.34} direction="up" />
           </>
@@ -324,19 +330,19 @@ function TVPlayer({ componentId }: { componentId: string }) {
         <Animated.View style={[styles.nowPlayingArea, { transform: [{ translateY: contentShiftAnim }] }]}>
           <View style={[styles.albumColumn, appleLayout.albumColumn]}>
             <View style={[styles.coverStage, appleLayout.coverStage]}>
-              <View style={[styles.coverGlow, isLightTheme ? styles.coverGlowLight : null, appleLayout.coverGlow]} />
-              <View style={[styles.coverWrap, isLightTheme ? styles.coverWrapLight : null, appleLayout.coverWrap]}>
-                <View style={[styles.cover, isLightTheme ? styles.coverLight : null, appleLayout.cover]}>
-                  {musicInfo.pic ? <Image url={musicInfo.pic} resizeMode="cover" style={styles.coverImage as ImageStyle} /> : <TVText variant="pageTitle" color={isLightTheme ? '#111827' : undefined}>zl</TVText>}
+              <View style={[styles.coverGlow, { backgroundColor: palette.coverGlow }, appleLayout.coverGlow]} />
+              <View style={[styles.coverWrap, { backgroundColor: palette.coverFrame }, appleLayout.coverWrap]}>
+                <View style={[styles.cover, { backgroundColor: palette.coverSurface }, appleLayout.cover]}>
+                  {musicInfo.pic ? <Image url={musicInfo.pic} resizeMode="cover" style={styles.coverImage as ImageStyle} /> : <TVText variant="pageTitle" color={palette.text}>zl</TVText>}
                 </View>
               </View>
             </View>
             <View style={[styles.songIdentity, appleLayout.songIdentity]}>
               <TVText variant="pageTitle" style={[styles.songTitle, isLightTheme ? styles.songTitleLight : null, appleLayout.songTitle]} numberOfLines={2}>{musicInfo.name || tvText.welcome}</TVText>
               <View style={[styles.metaRow, appleLayout.metaRow]}>
-                <TVText variant="body" style={[styles.songMeta, isLightTheme ? styles.songMetaLight : null, appleLayout.songMeta]} numberOfLines={1}>{musicInfo.id ? (musicInfo.singer || tvText.unknownSinger) : tvText.chooseMusicHint}</TVText>
-                {musicInfo.id && showPlayerSource && sourceName ? <View style={[styles.metaDot, isLightTheme ? styles.metaDotLight : null]} /> : null}
-                {musicInfo.id && showPlayerSource && sourceName ? <TVText variant="body" style={[styles.sourceMeta, isLightTheme ? styles.sourceMetaLight : null, appleLayout.sourceMeta]} numberOfLines={1}>{sourceName}</TVText> : null}
+                <TVText variant="body" color={palette.subtext} style={[styles.songMeta, appleLayout.songMeta]} numberOfLines={1}>{musicInfo.id ? (musicInfo.singer || tvText.unknownSinger) : tvText.chooseMusicHint}</TVText>
+                {musicInfo.id && showPlayerSource && sourceName ? <View style={[styles.metaDot, { backgroundColor: palette.dimText }]} /> : null}
+                {musicInfo.id && showPlayerSource && sourceName ? <TVText variant="body" color={palette.accentText} style={[styles.sourceMeta, appleLayout.sourceMeta]} numberOfLines={1}>{sourceName}</TVText> : null}
               </View>
             </View>
           </View>
@@ -377,17 +383,17 @@ function TVPlayer({ componentId }: { componentId: string }) {
                         style={[
                           styles.lyricText,
                           item.active
-                            ? [styles.lyricTextActive, isLightTheme ? styles.lyricTextActiveLight : null, appleLayout.lyricTextActive]
+                            ? [styles.lyricTextActive, isLightTheme ? styles.lyricTextActiveLight : null, { color: palette.lyricActiveColor }, appleLayout.lyricTextActive]
                             : item.distance > 1
-                              ? [styles.lyricTextFar, isLightTheme ? styles.lyricTextFarLight : null, appleLayout.lyricTextFar]
-                              : [styles.lyricTextNear, isLightTheme ? styles.lyricTextNearLight : null, appleLayout.lyricTextNear],
+                              ? [styles.lyricTextFar, isLightTheme ? styles.lyricTextFarLight : null, { color: palette.dimText }, appleLayout.lyricTextFar]
+                              : [styles.lyricTextNear, isLightTheme ? styles.lyricTextNearLight : null, { color: palette.subtext }, appleLayout.lyricTextNear],
                         ]}
                         numberOfLines={2}
                       >
                         {item.text}
                       </TVText>
                     )}
-                    {item.active && item.translation ? <TVText variant="body" style={[styles.translation, isLightTheme ? styles.translationLight : null, appleLayout.translation]} numberOfLines={1}>{item.translation}</TVText> : null}
+                    {item.active && item.translation ? <TVText variant="body" style={[styles.translation, { color: palette.lyricTranslationColor }, appleLayout.translation]} numberOfLines={1}>{item.translation}</TVText> : null}
                   </View>
                 ))}
               </ScrollView>
@@ -402,7 +408,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
             style={[
               styles.fsLyricsRoot,
               {
-                backgroundColor: auroraPalette.baseBg,
+                backgroundColor: palette.playerCanvas,
                 paddingHorizontal: fsLyricMetrics.horizontalPadding,
               },
             ]}
@@ -436,7 +442,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                         variant="body"
                         style={[
                           styles.fsTranslation,
-                          isLightTheme ? styles.translationLight : null,
+                          
                           { fontSize: fsLyricMetrics.translationFontSize, lineHeight: fsLyricMetrics.translationLineHeight },
                         ]}
                         numberOfLines={1}
@@ -451,8 +457,8 @@ function TVPlayer({ componentId }: { componentId: string }) {
                       variant={item.active ? 'pageTitle' : 'body'}
                       style={[
                         item.active
-                          ? (isLightTheme ? styles.fsLyricActiveLight : [styles.fsLyricActive, { textShadowColor: auroraPalette.lyricGlow }])
-                          : (isLightTheme ? styles.fsLyricDimLight : styles.fsLyricDim),
+                          ? [styles.fsLyricActive, { color: palette.lyricActiveColor, textShadowColor: isLightTheme ? 'transparent' : auroraPalette.lyricGlow }]
+                          : [styles.fsLyricDim, { color: palette.lyricIdleColor }],
                         item.active
                           ? { fontSize: fsLyricMetrics.activeFontSize, lineHeight: fsLyricMetrics.activeLineHeight }
                           : { fontSize: fsLyricMetrics.dimFontSize, lineHeight: fsLyricMetrics.dimLineHeight },
@@ -466,7 +472,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                         variant="body"
                         style={[
                           styles.fsTranslation,
-                          isLightTheme ? styles.translationLight : null,
+                          
                           { fontSize: fsLyricMetrics.translationFontSize, lineHeight: fsLyricMetrics.translationLineHeight },
                         ]}
                         numberOfLines={1}
@@ -502,7 +508,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                   >
                     <TVText
                       variant="body"
-                      color={fsToolbarFocusIndex === 0 ? (isLightTheme ? '#FFFFFF' : '#0B0F19') : (isLightTheme ? '#111827' : '#F5F7FB')}
+                      color={fsToolbarFocusIndex === 0 ? palette.focusText : palette.text}
                       style={styles.fsToolbarBtnText}
                       numberOfLines={1}
                     >
@@ -513,7 +519,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                   <View style={styles.fsToolbarStatus}>
                     <TVText
                       variant="body"
-                      color={isLightTheme ? '#111827' : '#F5F7FB'}
+                      color={palette.text}
                       style={styles.fsToolbarTierLabel}
                       numberOfLines={1}
                     >
@@ -527,7 +533,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                             styles.fsToolbarDot,
                             dotIdx <= fsLyricMetrics.tierIndex
                               ? { backgroundColor: palette.accent }
-                              : { backgroundColor: isLightTheme ? 'rgba(15,23,42,0.18)' : 'rgba(255,255,255,0.24)' },
+                              : { backgroundColor: palette.glassAccent },
                             dotIdx === fsLyricMetrics.tierIndex ? styles.fsToolbarDotActive : null,
                           ]}
                         />
@@ -549,7 +555,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                   >
                     <TVText
                       variant="body"
-                      color={fsToolbarFocusIndex === 1 ? (isLightTheme ? '#FFFFFF' : '#0B0F19') : (isLightTheme ? '#111827' : '#F5F7FB')}
+                      color={fsToolbarFocusIndex === 1 ? palette.focusText : palette.text}
                       style={styles.fsToolbarBtnText}
                       numberOfLines={1}
                     >
@@ -557,7 +563,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                     </TVText>
                   </Pressable>
 
-                  <View style={[styles.fsToolbarDivider, { backgroundColor: isLightTheme ? 'rgba(15,23,42,0.14)' : 'rgba(255,255,255,0.18)' }]} />
+                  <View style={[styles.fsToolbarDivider, { backgroundColor: palette.line }]} />
 
                   <Pressable
                     focusable={false}
@@ -572,7 +578,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                   >
                     <TVText
                       variant="body"
-                      color={fsToolbarFocusIndex === 2 ? (isLightTheme ? '#FFFFFF' : '#0B0F19') : (isLightTheme ? '#111827' : '#F5F7FB')}
+                      color={fsToolbarFocusIndex === 2 ? palette.focusText : palette.text}
                       style={styles.fsToolbarBtnText}
                       numberOfLines={1}
                     >
@@ -580,13 +586,13 @@ function TVPlayer({ componentId }: { componentId: string }) {
                     </TVText>
                   </Pressable>
                 </Pressable>
-                <TVText variant="caption" color={isLightTheme ? 'rgba(17,24,39,0.52)' : 'rgba(247,248,251,0.48)'} style={styles.fsToolbarHint}>
+                <TVText variant="caption" color={palette.dimText} style={styles.fsToolbarHint}>
                   ← / → 切换 · OK 调节字号 · ↑ / 返回键收起工具条（4 秒无操作自动隐藏）
                 </TVText>
               </View>
             ) : (
               <>
-                <TVText variant="caption" color={isLightTheme ? 'rgba(17,24,39,0.45)' : 'rgba(247,248,251,0.35)'} style={styles.fsLyricHint}>
+                <TVText variant="caption" color={palette.dimText} style={styles.fsLyricHint}>
                   {`按 ↓ / 菜单键调节字号（当前：${fsLyricMetrics.label}）· 按 OK / 返回键或轻点屏幕退出`}
                 </TVText>
                 {showTouchBackButton ? (
@@ -600,7 +606,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
                   >
                     <TVText
                       variant="caption"
-                      color={isLightTheme ? '#111827' : '#F5F7FB'}
+                      color={palette.text}
                       style={styles.fsTouchSizeText}
                     >
                       {`A± 字号 · ${fsLyricMetrics.label}`}
@@ -679,9 +685,6 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
     bottom: -tvSize(18),
     overflow: 'visible',
   },
-  playbackBackdropLight: {
-    backgroundColor: '#F2F4F8',
-  },
   backdropImage: {
     position: 'absolute',
     opacity: 0.42,
@@ -691,10 +694,6 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
   },
   backdropImageScrim: {
     flex: 1,
-    backgroundColor: 'rgba(5,6,10,0.72)',
-  },
-  backdropImageScrimLight: {
-    backgroundColor: 'rgba(244,246,251,0.56)',
   },
   backdropLightWash: {
     position: 'absolute',
@@ -702,7 +701,6 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
     right: 0,
     top: 0,
     bottom: 0,
-    backgroundColor: 'rgba(246,248,252,0.24)',
   },
   backdropDeepWash: {
     position: 'absolute',
@@ -710,7 +708,6 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
     right: 0,
     top: 0,
     bottom: 0,
-    backgroundColor: 'rgba(3,4,8,0.28)',
   },
   nowPlayingArea: { flex: 1, minHeight: 0 },
   dockOverlay: {
@@ -725,192 +722,30 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
     borderWidth: 0,
     borderColor: 'transparent',
   },
-  dockScrimTop: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(255,255,255,0.035)',
-  },
-  dockHeader: {
-    minHeight: 42,
-    marginBottom: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 18,
-  },
-  dockTrackCopy: {
-    flex: 1,
-    minWidth: 0,
-  },
-  dockTrackTitle: {
-    fontSize: 22,
-    lineHeight: 28,
-    fontWeight: '900',
-  },
-  dockTrackMeta: {
-    marginTop: 3,
-    color: 'rgba(216,230,255,0.72)',
-    fontSize: 14,
-  },
-  dockStatePill: {
-    minHeight: 32,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(216,230,255,0.09)',
-    borderWidth: 1,
-    borderColor: 'rgba(216,230,255,0.16)',
-  },
-  dockStateText: { color: tvColors.primaryHigh, fontWeight: '800' },
   albumColumn: { position: 'absolute', justifyContent: 'center' },
   coverStage: { justifyContent: 'center' },
   coverGlow: {
     position: 'absolute',
     width: 280,
     height: 280,
-    backgroundColor: 'rgba(255,255,255,0.055)',
-  },
-  recordDisc: {
-    position: 'absolute',
-    width: 184,
-    height: 184,
-    borderRadius: 92,
-    right: 8,
-    top: 54,
-    backgroundColor: 'rgba(8,10,16,0.86)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  recordRingOuter: {
-    position: 'absolute',
-    width: 142,
-    height: 142,
-    borderRadius: 71,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
-  },
-  recordRingInner: {
-    position: 'absolute',
-    width: 92,
-    height: 92,
-    borderRadius: 46,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-  },
-  recordCenter: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(216,230,255,0.18)',
-    borderWidth: 1,
-    borderColor: 'rgba(216,230,255,0.30)',
-  },
-  coverBackplate: {
-    position: 'absolute',
-    width: 250,
-    height: 250,
-    borderRadius: 42,
-    left: -8,
-    top: 34,
-    backgroundColor: 'rgba(216,230,255,0.10)',
   },
   coverWrap: {
     padding: 1,
-    backgroundColor: 'rgba(255,255,255,0.16)',
     shadowColor: '#000000',
     shadowOpacity: 0.62,
     shadowRadius: 34,
     shadowOffset: { width: 0, height: 18 },
     elevation: 28,
   },
-  cover: { flex: 1, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: tvColors.surfaceWarm },
+  cover: { flex: 1, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   coverImage: { width: '100%', height: '100%' },
-  statusPill: {
-    position: 'absolute',
-    left: 22,
-    bottom: 28,
-    minHeight: 34,
-    paddingHorizontal: 13,
-    borderRadius: 999,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(6,8,14,0.58)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
-  },
-  levelMeter: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 16 },
-  levelBar: { width: 4, borderRadius: 2, backgroundColor: tvColors.primaryHigh },
-  levelBarLow: { height: 8 },
-  levelBarMid: { height: 12 },
-  levelBarTall: { height: 16 },
-  levelBarIdle: { height: 5, backgroundColor: 'rgba(247,248,251,0.46)' },
-  statusText: { color: tvColors.text, fontWeight: '800' },
-  coverShelf: {
-    width: 210,
-    height: 30,
-    marginTop: 12,
-    marginLeft: 18,
-    borderRadius: 999,
-    backgroundColor: 'rgba(0,0,0,0.28)',
-    transform: [{ scaleY: 0.5 }],
-  },
   songIdentity: { alignItems: 'center' },
-  songIdentityDimmed: { opacity: 0 },
   songTitle: { marginTop: 0, fontWeight: '800', textAlign: 'center' },
   metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  songMeta: { color: 'rgba(247,248,251,0.66)', flexShrink: 1, textAlign: 'center' },
-  metaDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: 'rgba(216,230,255,0.55)' },
-  coverGlowLight: {
-    backgroundColor: 'rgba(15,23,42,0.06)',
-  },
-  coverWrapLight: {
-    backgroundColor: 'rgba(15,23,42,0.10)',
-    shadowOpacity: 0.18,
-    elevation: 14,
-  },
-  coverLight: {
-    backgroundColor: '#E5E7EB',
-  },
-  songTitleLight: {
-    color: '#111827',
-  },
-  songMetaLight: {
-    color: '#4B5563',
-  },
-  metaDotLight: {
-    backgroundColor: 'rgba(17,24,39,0.32)',
-  },
-  sourceMeta: { color: tvColors.primaryHigh, maxWidth: tvSize(180), flexShrink: 1 },
-  sourceMetaLight: { color: '#1D4ED8' },
+  songMeta: { flexShrink: 1, textAlign: 'center' },
+  metaDot: { width: 5, height: 5, borderRadius: 3 },
+  sourceMeta: { maxWidth: tvSize(180), flexShrink: 1 },
   lyricColumn: { position: 'absolute', minWidth: 0, justifyContent: 'center' },
-  lyricBackdrop: {
-    position: 'absolute',
-    left: -24,
-    right: -24,
-    top: 36,
-    bottom: 36,
-    borderRadius: 42,
-    backgroundColor: 'rgba(4,6,12,0.26)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.075)',
-  },
-  lyricAccent: {
-    position: 'absolute',
-    left: -8,
-    top: 52,
-    width: 4,
-    height: 122,
-    borderRadius: 4,
-    backgroundColor: 'rgba(216,230,255,0.55)',
-  },
   lyricStage: { flex: 1, justifyContent: 'center', minHeight: 0, paddingTop: 0, paddingLeft: 0 },
   lyricStageFocused: { backgroundColor: 'transparent', borderWidth: 0, shadowOpacity: 0, elevation: 0, transform: [{ scale: 1 }] },
   lyricContent: { flexGrow: 1, justifyContent: 'center', paddingTop: 0, paddingBottom: 0 },
@@ -923,10 +758,10 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
   fsLyricsContent: { flexGrow: 1, justifyContent: 'center', gap: tvSize(18), paddingVertical: tvSize(36) },
   fsKaraokeRow: { alignItems: 'center', paddingVertical: tvSize(4) },
   fsTranslation: { marginTop: tvSize(10), color: tvColors.primaryHigh, textAlign: 'center' },
-  fsLyricActive: { fontSize: tvSize(52), lineHeight: tvSize(66), fontWeight: '900', color: '#F5F5F7', textAlign: 'center', textShadowRadius: 24, textShadowOffset: { width: 0, height: 0 } },
-  fsLyricActiveLight: { fontSize: tvSize(52), lineHeight: tvSize(66), fontWeight: '900', color: '#0B0F19', textAlign: 'center' },
-  fsLyricDim: { fontSize: tvSize(30), lineHeight: tvSize(42), color: 'rgba(247,248,251,0.34)', textAlign: 'center' },
-  fsLyricDimLight: { fontSize: tvSize(30), lineHeight: tvSize(42), color: 'rgba(17,24,39,0.42)', textAlign: 'center' },
+  fsLyricActive: { fontSize: tvSize(52), lineHeight: tvSize(66), fontWeight: '900', textAlign: 'center', textShadowRadius: 24, textShadowOffset: { width: 0, height: 0 } },
+  fsLyricActiveLight: { fontSize: tvSize(52), lineHeight: tvSize(66), fontWeight: '900', textAlign: 'center' },
+  fsLyricDim: { fontSize: tvSize(30), lineHeight: tvSize(42), textAlign: 'center' },
+  fsLyricDimLight: { fontSize: tvSize(30), lineHeight: tvSize(42), textAlign: 'center' },
   fsLyricHint: { position: 'absolute', left: tvSize(40), right: tvSize(40), bottom: tvSize(24), textAlign: 'center' },
   fsToolbarHost: { position: 'absolute', left: 0, right: 0, bottom: tvSize(22), alignItems: 'center', gap: tvSize(8), zIndex: 45 },
   fsToolbar: {
@@ -939,12 +774,10 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
     borderWidth: 1,
   },
   fsToolbarDark: {
-    backgroundColor: 'rgba(14,18,28,0.88)',
-    borderColor: 'rgba(255,255,255,0.20)',
+
   },
   fsToolbarLight: {
-    backgroundColor: 'rgba(255,255,255,0.92)',
-    borderColor: 'rgba(15,23,42,0.16)',
+
   },
   fsToolbarBtn: {
     minHeight: tvSize(42),
@@ -955,24 +788,20 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
     justifyContent: 'center',
   },
   fsToolbarBtnDark: {
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    borderColor: 'rgba(255,255,255,0.16)',
+
   },
   fsToolbarBtnLight: {
-    backgroundColor: 'rgba(15,23,42,0.06)',
-    borderColor: 'rgba(15,23,42,0.12)',
+
   },
   fsToolbarBtnDisabled: {
     opacity: 0.45,
   },
   fsToolbarBtnFocusedDark: {
-    backgroundColor: '#F5F7FB',
-    borderColor: '#FFFFFF',
+
     transform: [{ scale: 1.05 }],
   },
   fsToolbarBtnFocusedLight: {
-    backgroundColor: '#111827',
-    borderColor: '#111827',
+
     transform: [{ scale: 1.05 }],
   },
   fsToolbarBtnText: {
@@ -1024,14 +853,13 @@ const styles: Record<string, ViewStyle | TextStyle | ImageStyle | any> = {
     fontSize: tvFont(15),
     fontWeight: '800',
   },
-  lyricTextActive: { color: tvColors.lyricActive, letterSpacing: 0, textShadowColor: 'rgba(0,0,0,0.50)', textShadowRadius: 24 },
-  lyricTextActiveLight: { color: '#0B0F19', textShadowColor: 'transparent', textShadowRadius: 0 },
-  lyricTextNear: { color: 'rgba(247,248,251,0.31)' },
-  lyricTextNearLight: { color: 'rgba(17,24,39,0.56)' },
-  lyricTextFar: { color: 'rgba(247,248,251,0.16)' },
-  lyricTextFarLight: { color: 'rgba(17,24,39,0.34)' },
-  translation: { marginTop: 6, color: tvColors.primaryHigh },
-  translationLight: { color: '#1D4ED8' },
+  lyricTextActive: { letterSpacing: 0, textShadowColor: 'rgba(0,0,0,0.50)', textShadowRadius: 24 },
+  lyricTextActiveLight: { textShadowColor: 'transparent', textShadowRadius: 0 },
+  lyricTextNear: {} ,
+  lyricTextNearLight: {},
+  lyricTextFar: {},
+  lyricTextFarLight: {},
+  translation: { marginTop: 6 },
   touchBack: { position: 'absolute', left: tvSize(28), top: tvSize(24), zIndex: 55, elevation: 34 },
   // 进度条内缩（v1.9.25 实测反馈「进度条溢出」）：dock 横向留白，
   // 进度条/时间行不再贴边更不出屏
