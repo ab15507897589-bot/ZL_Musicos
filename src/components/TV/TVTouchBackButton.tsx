@@ -3,7 +3,8 @@ import { Pressable, type TextStyle, type ViewStyle } from 'react-native'
 import TVText from './TVText'
 import { useSettingValue } from '@/store/setting/hook'
 import { pop } from '@/navigation'
-import { tvColors, tvFont, tvSize } from '@/theme/tv'
+import { tvFont, tvSize } from '@/theme/tv'
+import { useTVTheme } from '@/theme/tvTheme'
 
 interface Props {
   componentId: string
@@ -22,6 +23,7 @@ interface Props {
  */
 const TVTouchBackButton = ({ componentId, light = false, onPress, style }: Props) => {
   const showBack = useSettingValue('tv.showTouchBackButton')
+  const palette = useTVTheme()
   const poppingRef = useRef(false)
   if (!showBack) return null
 
@@ -41,8 +43,8 @@ const TVTouchBackButton = ({ componentId, light = false, onPress, style }: Props
       }}
       style={({ pressed }) => [
         styles.button,
-        light ? styles.buttonLight : styles.buttonDark,
-        pressed ? (light ? styles.pressedLight : styles.pressedDark) : null,
+        { backgroundColor: light ? palette.pillBg : palette.modalCardBg, borderColor: palette.border },
+        pressed ? { backgroundColor: light ? palette.subtleBg : palette.glassAccent } : null,
         style,
       ]}
     >
@@ -50,7 +52,7 @@ const TVTouchBackButton = ({ componentId, light = false, onPress, style }: Props
         variant="body"
         numberOfLines={1}
         allowFontScaling={false}
-        style={[styles.label, light ? styles.labelLight : styles.labelDark]}
+        style={[styles.label, { color: palette.text }]}
       >
         ← 返回
       </TVText>
@@ -68,29 +70,9 @@ const styles: Record<string, ViewStyle | TextStyle> = {
     justifyContent: 'center',
     flexDirection: 'row',
   },
-  buttonDark: {
-    backgroundColor: 'rgba(18,22,34,0.72)',
-    borderColor: 'rgba(255,255,255,0.22)',
-  },
-  buttonLight: {
-    backgroundColor: 'rgba(255,255,255,0.88)',
-    borderColor: 'rgba(15,23,42,0.16)',
-  },
-  pressedDark: {
-    backgroundColor: 'rgba(255,255,255,0.20)',
-  },
-  pressedLight: {
-    backgroundColor: 'rgba(15,23,42,0.10)',
-  },
   label: {
     fontSize: tvFont(16),
     fontWeight: '800',
-  },
-  labelDark: {
-    color: tvColors.text,
-  },
-  labelLight: {
-    color: '#111827',
   },
 }
 
