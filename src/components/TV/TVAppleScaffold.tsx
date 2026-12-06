@@ -7,6 +7,23 @@ import { useTVScale } from './useTVScale'
 import { TVDialogHost } from './TVDialog'
 import TVFadeOverlay from './TVFadeOverlay'
 
+/** #RRGGBB 或 rgba(...) → 带目标透明度的 rgba；解析失败回退纯色 */
+const withAlpha = (color: string, alpha: number): string => {
+  const hex = color.trim()
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex)
+  if (m) {
+    const n = parseInt(m[1], 16)
+    const r = (n >> 16) & 255
+    const g = (n >> 8) & 255
+    const b = n & 255
+    return `rgba(${r},${g},${b},${alpha})`
+  }
+  // 已经是 rgba() 时替换 alpha
+  const rgba = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(hex)
+  if (rgba) return `rgba(${rgba[1]},${rgba[2]},${rgba[3]},${alpha})`
+  return hex
+}
+
 interface Props {
   image?: string | null
   immersive?: boolean
@@ -22,8 +39,20 @@ const TVAppleScaffold = ({ image, immersive, themeMode, style, contentStyle, chi
   const ambientInset = isUhd ? s(78) : s(150)
   const blurRadius = isUhd ? (immersive ? 32 : 26) : (immersive ? 58 : 48)
 
+  // P7-c：所有 wash / scrim / vignette 由主题色派生，不再固定深蓝黑。
+  // 旧实现无论选哪套主题，root/baseWash/vignette 都是 rgba(7,9,17,...)，
+  // 叠加起来把主题色几乎完全盖住，这就是「换主题只看到 accent 变了一点」的主因之一。
+  const baseWashColor = palette.isLight
+    ? 'rgba(242,244,248,0.92)'
+    : withAlpha(palette.playerCanvas, 0.92)
+  const immersiveBaseWashColor = withAlpha(palette.playerCanvas, 0.32)
+  const imageBaseWashColor = withAlpha(palette.playerCanvas, 0.44)
+  const vignetteColor = withAlpha(palette.playerCanvas, 0.42)
+  const imageVignetteColor = withAlpha(palette.playerCanvas, 0.24)
+  const immersiveVignetteColor = withAlpha(palette.playerCanvas, 0.22)
+
   return (
-    <View style={[styles.root, isLight ? styles.rootLight : styles.rootDark, style]}>
+    <View style={[styles.root, { backgroundColor: palette.playerCanvas }, style]}>
       {image ? (
         <ImageBackground
           source={{ uri: image, headers: defaultHeaders }}
@@ -49,9 +78,9 @@ const TVAppleScaffold = ({ image, immersive, themeMode, style, contentStyle, chi
         <View style={[styles.lightBaseWash, image ? styles.lightImageBaseWash : null]} />
       ) : (
         <>
-          <View style={[styles.baseWash, image ? styles.imageBaseWash : null, immersive && image ? styles.immersiveBaseWash : null]} />
+          <View style={[styles.baseWash, { backgroundColor: baseWashColor }, image ? { backgroundColor: imageBaseWashColor } : null, immersive && image ? { backgroundColor: immersiveBaseWashColor } : null]} />
           <View style={[styles.softWash, image ? styles.imageSoftWash : null]} />
-          <View style={[styles.vignette, image ? styles.imageVignette : null, immersive && image ? styles.immersiveVignette : null]} />
+          <View style={[styles.vignette, { backgroundColor: vignetteColor }, image ? { backgroundColor: imageVignetteColor } : null, immersive && image ? { backgroundColor: immersiveVignetteColor } : null]} />
           <TVFadeOverlay height={s(180)} peak={0.36} direction="down" />
           <TVFadeOverlay height={immersive ? s(310) : s(260)} peak={immersive ? 0.46 : 0.44} direction="up" />
         </>
