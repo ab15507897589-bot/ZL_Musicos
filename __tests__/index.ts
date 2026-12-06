@@ -1,4 +1,4 @@
-import { run } from './harness'
+﻿import { run } from './harness'
 import './lyricFilter.test'
 import './lyricParser.test'
 import './lyricCacheLogic.test'
@@ -7,9 +7,10 @@ import './lyricResolveCore.test'
 import './updateUrlChain.test'
 import './tvFocusEngine.test'
 import './tvFocusCacheLogic.test'
-import './tvQueueScrollLogic.test'
+import './tvQueueFocusLogic.test'
 import './playerLyrics.test'
 import './playerLayout.test'
+import './playerControlRing.test'
 import './controlDeckGate.test'
 import './userApiWatchdog.test'
 import './phase2Regression.test'
@@ -22,3 +23,5 @@ import './tvTabShellLogic.test'
 import './tvSearchSonglist.test'
 
 void run()
+
+
