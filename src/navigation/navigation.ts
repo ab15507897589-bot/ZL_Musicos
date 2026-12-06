@@ -1,4 +1,4 @@
-import { getCachedIsTV } from '@/utils/tvMode'
+﻿import { getCachedIsTV } from '@/utils/tvMode'
 import { Navigation } from 'react-native-navigation'
 // import { InteractionManager } from 'react-native'
 
@@ -23,13 +23,29 @@ import {
 } from './screenNames'
 
 import themeState from '@/store/theme/state'
+import settingState from '@/store/setting/state'
+import { getTVPalette, normalizeTVThemeMode, resolveEffectiveTVTheme, resolveTVThemeColor } from '@/theme/tvPalette'
 import { NAV_SHEAR_NATIVE_IDS } from '@/config/constant'
 import { getStatusBarStyle } from './utils'
 import { windowSizeTools } from '@/utils/windowSizeTools'
 import { type ListInfoItem } from '@/store/songlist/state'
 import type { TVDetailPayload, TVSingerPayload } from '@/screens/TV/types'
 
-const TV_BACKGROUND_COLOR = '#060810'
+/**
+ * TV 鍘熺敓瀵艰埅瀹瑰櫒搴曡壊銆?
+ *
+ * P7-c锛坴1.9.35锛夛細鍘熸潵鍥哄畾 '#060810'锛屽垏鍒般€岄殢韬惉/妯?娣辨捣/鐞ョ弨銆嶆椂锛?
+ * 椤甸潰杞満锛坧ush/pop 鍔ㄧ敾锛夋湡闂翠細闇插嚭杩欏眰鏃ф繁钃濋粦锛岃鎰熶笂灏辨槸銆屼富棰樻病鐢熸晥銆嶃€?
+ * 鐜板湪鏀逛负浠庡綋鍓嶇殑 TV 涓婚璁剧疆瀹炴椂绠楀嚭鐢诲竷鑹层€?
+ */
+const resolveTVBackgroundColor = (): string => {
+  const isLight = resolveEffectiveTVTheme(
+    normalizeTVThemeMode(settingState.setting['tv.themeMode'], !!settingState.setting['tv.playerLightTheme']),
+    themeState.shouldUseDarkColors ? 'dark' : 'light',
+  ) === 'light'
+  return getTVPalette(isLight, resolveTVThemeColor(settingState.setting['tv.themeColor'])).playerCanvas
+}
+
 const TV_PUSH_ANIMATION = {
   content: {
     alpha: {
@@ -89,10 +105,10 @@ export async function pushHomeScreen() {
                   backgroundColor: 'transparent',
                 },
                 navigationBar: {
-                  backgroundColor: TV_BACKGROUND_COLOR,
+                  backgroundColor: resolveTVBackgroundColor(),
                 },
                 layout: {
-                  componentBackgroundColor: TV_BACKGROUND_COLOR,
+                  componentBackgroundColor: resolveTVBackgroundColor(),
                 },
               },
             },
@@ -435,10 +451,10 @@ export const pushTVPlayerScreen = (componentId: string) => {
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -467,10 +483,10 @@ export const pushTVSearchScreen = (componentId: string, initialKeyword?: string)
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -498,10 +514,10 @@ export const pushTVQueueScreen = (componentId: string) => {
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -529,10 +545,10 @@ export const pushTVHistoryScreen = (componentId: string) => {
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -560,10 +576,10 @@ export const pushTVSettingsScreen = (componentId: string) => {
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -594,10 +610,10 @@ export const pushTVDetailScreen = (componentId: string, payload: TVDetailPayload
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -625,10 +641,10 @@ export const pushTVMyListScreen = (componentId: string) => {
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -659,10 +675,10 @@ export const pushTVRenameScreen = (componentId: string, payload: { id: string, n
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -690,10 +706,10 @@ export const pushTVPreferencesScreen = (componentId: string) => {
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -724,10 +740,10 @@ export const pushTVSingerScreen = (componentId: string, payload: TVSingerPayload
           style: getStatusBarStyle(theme.isDark),
         },
         navigationBar: {
-          backgroundColor: TV_BACKGROUND_COLOR,
+          backgroundColor: resolveTVBackgroundColor(),
         },
         layout: {
-          componentBackgroundColor: TV_BACKGROUND_COLOR,
+          componentBackgroundColor: resolveTVBackgroundColor(),
         },
         animations: {
           push: TV_PUSH_ANIMATION,
@@ -737,3 +753,4 @@ export const pushTVSingerScreen = (componentId: string, payload: TVSingerPayload
     },
   })
 }
+
