@@ -22,8 +22,13 @@ import {
 import { hasUsableTranslation } from './lyricCacheLogic'
 import type { MatcherCandidate, MatcherQuery } from './OtherSourceMatcher'
 
-/** 最多试几个候选（Walkman `candidates.take(4)`） */
-export const MAX_CANDIDATE_TRIES = 4
+/**
+ * 最多试几个候选。
+ *
+ * Walkman 是 take(4)；这里收窄到 3 —— 实测前 3 个候选已覆盖绝大多数命中，
+ * 每多试一个就多一次网络往返，直接影响切歌响应。
+ */
+export const MAX_CANDIDATE_TRIES = 3
 
 export interface ResolvedEntry {
   bundle: LyricBundle
