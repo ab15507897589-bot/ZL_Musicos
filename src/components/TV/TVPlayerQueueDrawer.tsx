@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FlatList, Pressable, Text, View, type TextStyle, type ViewStyle } from 'react-native'
 import { onTVRemoteEvent, setImePassthrough } from '@/utils/nativeModules/utils'
 import { isActiveTVFocusScope, setTVDialogActive } from './tvFocusManager'
@@ -10,11 +10,13 @@ import { tvFont, tvSize } from '@/theme/tv'
 import { useTVTheme } from '@/theme/tvTheme'
 import { getMusicSubtitle, getSourceName } from '@/screens/TV/utils'
 import {
-  QUEUE_ROW_ANCHOR,
-  computeQueuePaddingBottom,
-  computeQueueScrollPlan,
-  computeRepeatStep,
-} from './tvQueueScrollLogic'
+  createQueueFocusState,
+  moveQueueFocus,
+  needsScrollToRow,
+  reconcileQueueFocus,
+  resolveInitialQueueRow,
+  type QueueFocusState,
+} from './tvQueueFocusLogic'
 
 interface Props {
   visible: boolean
@@ -30,18 +32,28 @@ interface Props {
   onClose: () => void
 }
 
-type FocusZone = 'actions' | 'list'
-
 const ROW_HEIGHT = tvSize(64)
 const ROW_GAP = tvSize(6)
 const ROW_STRIDE = ROW_HEIGHT + ROW_GAP
 const LONG_PRESS_FALLBACK_MS = 550
+/** 焦点行落点（0~1）：初始定位与跨屏跳转用，逐帧跟随交给原生焦点 */
+const VIEW_POSITION = 0.42
 
 /**
- * 播放页右侧毛玻璃「播放列表」抽屉（方案 C）：
- * - 打开时通过 setTVDialogActive(true) 完整隔离底层播放页按钮与直控门控，不串键、不误暂停；
- * - 自动定位并聚焦当前正在播放的歌曲；支持 OK 秒切歌、长按 OK 呼出统一二级菜单、按上进入顶部快捷操作；
- * - 返回键层级 z=240（高于播放页 z=100、低于二级弹窗 z=300），点击左侧暗遮罩同样可一键收起。
+ * 播放页右侧毛玻璃「播放列表」抽屉。
+ *
+ * P7-b（v1.9.35）重写：**选中行与滚动彻底解耦**。
+ *
+ * 上一版（P4-d）在 JS 里维护 rowIdx + predictedYRef，用 rAF 合帧算 42% 锚点 offset，
+ * 再 scrollToOffset(animated:false) 去追——它和系统焦点滚动是两条独立路径，
+ * 慢按还能凑上，快按/长按立刻互相打架：光标跳、列表追、到底卡住。
+ *
+ * 现在：
+ * - 选中行只由 tvQueueFocusLogic 的纯函数决定（一次按键一行，不做加速）；
+ * - 滚动只在「选中行快出可见区」时触发一次 scrollToIndex({viewPosition})，
+ *   由 FlatList/原生测量决定落点，JS 不预测像素；
+ * - 行组件 memo + 稳定回调，移动一行只重绘新旧两行；
+ * - 长按 OK 的管理菜单、OK 秒切歌、返回键关闭等既有语义全部保留。
  */
 const TVPlayerQueueDrawer = ({
   visible,
@@ -57,14 +69,10 @@ const TVPlayerQueueDrawer = ({
   onClose,
 }: Props) => {
   const palette = useTVTheme()
-  const [zone, setZone] = useState<FocusZone>('list')
-  const [rowIdx, setRowIdx] = useState(0)
-  // actionIdx: 0 = 存为歌单，1 = 清空列表
-  const [actionIdx, setActionIdx] = useState<0 | 1>(0)
+  const [focus, setFocus] = useState<QueueFocusState>(() => createQueueFocusState(queue.length, 0))
+  const focusRef = useRef(focus)
+  focusRef.current = focus
 
-  const zoneRef = useRef<FocusZone>('list')
-  const rowIdxRef = useRef(0)
-  const actionIdxRef = useRef<0 | 1>(0)
   const queueRef = useRef(queue)
   queueRef.current = queue
   const currentIdRef = useRef(currentMusicId)
@@ -74,84 +82,50 @@ const TVPlayerQueueDrawer = ({
   callbacksRef.current = { onPlayIndex, onManageItem, onSaveAll, onClearAll, onClose }
 
   const listRef = useRef<FlatList<LX.Music.MusicInfo>>(null)
-  const scrollYRef = useRef(0)
-  const viewportHRef = useRef(0)
   const openedAtRef = useRef(0)
-  // v1.9.34：视图高度需要进 state，底部留白依赖它才能在首帧布局后修正
-  const [viewportH, setViewportH] = useState(0)
-
-  // 滚动节流（v1.9.33 → v1.9.34 重做）
-  //
-  // 旧实现用 150ms setTimeout：长按方向键时按键事件约每帧一次，
-  // 但滚动被 `if (scrollTimerRef.current) return` 全部吞掉，
-  // 只在窗口到期时 animated:false 跳一屏 —— 用户感知就是
-  // 「光标连续往下走了 150ms、页面纹丝不动、然后啪地跳一屏」。
-  // 这就是反馈里的「到最后一个再往下得等一会才翻页」。
-  //
-  // 新实现：requestAnimationFrame 合帧（每帧最多滚一次，天然跟手），
-  // 并用「预测位置」而不是 onScroll 滞后的值来判断是否需要滚。
-  const rafRef = useRef<number | null>(null)
-  const pendingIdxRef = useRef(0)
-  const predictedYRef = useRef(0)
-  const contentHRef = useRef(0)
+  /** 已请求滚动的行，避免同一行重复触达 */
+  const lastScrolledRowRef = useRef(-1)
+  const hasItems = queue.length > 0
 
   /**
-   * 把目标行送到锚点位（视口约 42% 处）。
+   * 只负责「要不要滚」，不负责落点。
    *
-   * 锚点在视口偏上 → 焦点行下方始终留出可视空间 → 到倒数第 2 行时
-   * 下一行已经在画面里，页面自然跟着走，不必等焦点行先滚出界。
+   * 与 P4-d 的差别：上一版在这里手算 rowCenter / maxOffset / padding 夹紧；
+   * 现在直接交给 FlatList 的 viewPosition，由原生按真实测量定位。
    */
-  const scrollRowIntoView = (targetIndex: number) => {
-    pendingIdxRef.current = targetIndex
-    if (rafRef.current != null) return
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null
-      const scroller = listRef.current
-      const vp = viewportHRef.current
-      if (!scroller || vp <= 0) return
-      const plan = computeQueueScrollPlan({
-        targetIndex: pendingIdxRef.current,
-        rowStride: ROW_STRIDE,
-        rowHeight: ROW_HEIGHT,
-        viewportH: vp,
-        currentY: predictedYRef.current,
-        contentH: contentHRef.current,
-      })
-      if (!plan.dirty) return
-      predictedYRef.current = plan.offset
-      scroller.scrollToOffset({ offset: plan.offset, animated: false })
-    })
-  }
-
-  useEffect(() => {
-    return () => {
-      if (rafRef.current != null) cancelAnimationFrame(rafRef.current)
-      rafRef.current = null
+  const ensureRowVisible = useCallback((row: number) => {
+    const total = queueRef.current.length
+    if (total <= 0) return
+    if (row < 0 || row >= total) return
+    if (lastScrolledRowRef.current === row) return
+    lastScrolledRowRef.current = row
+    try {
+      listRef.current?.scrollToIndex({ index: row, viewPosition: VIEW_POSITION, animated: true })
+    } catch {
+      // getItemLayout 已提供，理论上不会失败；真失败就保持原位，不重试
     }
   }, [])
 
-  // 删除或清空歌曲后列表变短时收口焦点索引，防止越界悬空
+  /** 应用一次状态变更（同一对象说明没变，不 setState） */
+  const applyFocus = useCallback((next: QueueFocusState, changed: boolean) => {
+    if (!changed) return
+    focusRef.current = next
+    setFocus(next)
+    if (next.zone === 'list') ensureRowVisible(next.row)
+  }, [ensureRowVisible])
+
+  // 队列长度变化：收口选中行（删除/清空/新增都会走到这里）
   useEffect(() => {
     if (!visible) return
-    if (queue.length === 0) {
-      zoneRef.current = 'actions'
-      actionIdxRef.current = 0
-      setZone('actions')
-      setActionIdx(0)
-      return
+    const move = reconcileQueueFocus(focusRef.current, queue.length, true)
+    if (move.changed) {
+      focusRef.current = move.next
+      setFocus(move.next)
     }
-    if (rowIdxRef.current >= queue.length) {
-      const clamped = queue.length - 1
-      rowIdxRef.current = clamped
-      setRowIdx(clamped)
-    }
-    // 队列长度变化后同步内容高度，否则底部夹紧值还是旧长度算出来的
-    const vp = viewportHRef.current
-    if (vp > 0) {
-      contentHRef.current = queue.length * ROW_STRIDE + computeQueuePaddingBottom(vp, ROW_HEIGHT, tvSize(18))
-    }
+    lastScrolledRowRef.current = -1
   }, [queue.length, visible])
 
+  // 打开抽屉：定位并聚焦正在播放那首
   useEffect(() => {
     if (!visible) return
     setImePassthrough(false)
@@ -159,45 +133,16 @@ const TVPlayerQueueDrawer = ({
     openedAtRef.current = Date.now()
 
     const list = queueRef.current
+    const initialRow = resolveInitialQueueRow(list.map(item => item.id), currentIdRef.current)
+    const initial = createQueueFocusState(list.length, initialRow)
+    focusRef.current = initial
+    setFocus(initial)
+    lastScrolledRowRef.current = -1
     if (list.length > 0) {
-      const activeIdx = currentIdRef.current ? list.findIndex(item => item.id === currentIdRef.current) : -1
-      const initialIdx = activeIdx >= 0 ? activeIdx : 0
-      zoneRef.current = 'list'
-      rowIdxRef.current = initialIdx
-      setZone('list')
-      setRowIdx(initialIdx)
-      // 重置预测位置，避免沿用上一次的滚动值导致判断错位
-      predictedYRef.current = 0
-      scrollYRef.current = 0
+      // 首帧布局完成后滚一次（viewPosition 同样交给原生）
       requestAnimationFrame(() => {
-        const vp = viewportHRef.current
-        // v1.9.34：初始定位改用 scrollToIndex + viewPosition（锚点），
-        // 不再手算 `initialIdx * ROW_STRIDE - ROW_STRIDE * 2` 像素——
-        // 那个写法依赖 ROW_HEIGHT 的精确值，且与后续锚点滚动不同坐标系。
-        const onLayoutReady = () => {
-          const total = queueRef.current.length
-          const pad = computeQueuePaddingBottom(vp, ROW_HEIGHT, tvSize(18))
-          contentHRef.current = total * ROW_STRIDE + pad
-          const plan = computeQueueScrollPlan({
-            targetIndex: initialIdx,
-            rowStride: ROW_STRIDE,
-            rowHeight: ROW_HEIGHT,
-            viewportH: vp,
-            currentY: 0,
-            contentH: contentHRef.current,
-          })
-          predictedYRef.current = plan.offset
-          scrollYRef.current = plan.offset
-          listRef.current?.scrollToOffset({ offset: plan.offset, animated: false })
-        }
-        if (vp > 0) onLayoutReady()
-        else listRef.current?.scrollToIndex({ index: initialIdx, viewPosition: QUEUE_ROW_ANCHOR, animated: false })
+        ensureRowVisible(initialRow)
       })
-    } else {
-      zoneRef.current = 'actions'
-      actionIdxRef.current = 0
-      setZone('actions')
-      setActionIdx(0)
     }
 
     let longTimer: ReturnType<typeof setTimeout> | null = null
@@ -211,9 +156,10 @@ const TVPlayerQueueDrawer = ({
     }
 
     const triggerManageCurrent = () => {
-      const idx = rowIdxRef.current
-      const item = queueRef.current[idx]
-      if (item) callbacksRef.current.onManageItem(item, idx)
+      const state = focusRef.current
+      if (state.zone !== 'list') return
+      const item = queueRef.current[state.row]
+      if (item) callbacksRef.current.onManageItem(item, state.row)
     }
 
     const unsub = onTVRemoteEvent(({ eventType, eventKeyAction, repeatCount }) => {
@@ -225,15 +171,18 @@ const TVPlayerQueueDrawer = ({
 
       if (eventType === 'select') {
         if (Date.now() - openedAtRef.current < 350) return
-        const onSongRow = zoneRef.current === 'list' && !!queueRef.current[rowIdxRef.current]
+        const state = focusRef.current
+        const onSongRow = state.zone === 'list' && !!queueRef.current[state.row]
+
         if (eventKeyAction === 0 && repeatCount === 0) {
           selectDownInside = true
           longFired = false
           clearLongTimer()
           if (!onSongRow) {
+            // 操作区按钮：按下即触发，不等松键（有明确视觉层，无需防误触）
             selectDownInside = false
-            if (zoneRef.current === 'actions' && queueRef.current.length > 0) {
-              if (actionIdxRef.current === 0) callbacksRef.current.onSaveAll()
+            if (state.zone === 'actions' && queueRef.current.length > 0) {
+              if (state.action === 0) callbacksRef.current.onSaveAll()
               else callbacksRef.current.onClearAll()
             }
             return
@@ -252,6 +201,7 @@ const TVPlayerQueueDrawer = ({
           return
         }
         if (eventKeyAction === 0 && repeatCount > 0 && onSongRow && selectDownInside && !longFired) {
+          // 固件不连发 repeat 时的兜底：长按判定
           clearLongTimer()
           longFired = true
           selectDownInside = false
@@ -263,9 +213,7 @@ const TVPlayerQueueDrawer = ({
           const matched = selectDownInside
           selectDownInside = false
           if (longFired || !matched) return
-          if (onSongRow) {
-            callbacksRef.current.onPlayIndex(rowIdxRef.current)
-          }
+          if (onSongRow) callbacksRef.current.onPlayIndex(state.row)
         }
         return
       }
@@ -275,59 +223,8 @@ const TVPlayerQueueDrawer = ({
       if (eventType === 'up' || eventType === 'down' || eventType === 'left' || eventType === 'right') {
         clearLongTimer()
         selectDownInside = false
-      }
-
-      const currentQueue = queueRef.current
-      if (eventType === 'up') {
-        if (zoneRef.current === 'list') {
-          if (rowIdxRef.current > 0) {
-            // v1.9.34：长按加速（前 8 帧每帧 1 行，之后逐级提速，封顶 6 行）
-            const step = computeRepeatStep(repeatCount)
-            const next = Math.max(0, rowIdxRef.current - step)
-            rowIdxRef.current = next
-            setRowIdx(next)
-            scrollRowIntoView(next)
-          } else if (currentQueue.length > 0) {
-            zoneRef.current = 'actions'
-            actionIdxRef.current = 0
-            setZone('actions')
-            setActionIdx(0)
-          }
-        }
-        return
-      }
-
-      if (eventType === 'down') {
-        if (zoneRef.current === 'actions') {
-          if (currentQueue.length > 0) {
-            zoneRef.current = 'list'
-            rowIdxRef.current = 0
-            setZone('list')
-            setRowIdx(0)
-            scrollRowIntoView(0)
-          }
-          return
-        }
-        if (rowIdxRef.current < currentQueue.length - 1) {
-          const step = computeRepeatStep(repeatCount)
-          const next = Math.min(currentQueue.length - 1, rowIdxRef.current + step)
-          rowIdxRef.current = next
-          setRowIdx(next)
-          scrollRowIntoView(next)
-        }
-        return
-      }
-
-      if (repeatCount > 0) return
-
-      if (zoneRef.current === 'actions') {
-        if (eventType === 'left' && actionIdxRef.current === 1) {
-          actionIdxRef.current = 0
-          setActionIdx(0)
-        } else if (eventType === 'right' && actionIdxRef.current === 0) {
-          actionIdxRef.current = 1
-          setActionIdx(1)
-        }
+        const move = moveQueueFocus(focusRef.current, eventType, queueRef.current.length, true)
+        applyFocus(move.next, move.changed)
       }
     })
 
@@ -347,14 +244,16 @@ const TVPlayerQueueDrawer = ({
       unsub()
       unregisterBack()
     }
-  }, [componentId, visible])
+  }, [applyFocus, componentId, ensureRowVisible, visible])
 
-  // 行渲染抽成 useCallback（v1.9.33）：原来内联箭头函数每次父组件重渲染都会生成
-  // 新的 onPress/onLongPress 闭包，使行组件无法复用，189 首时长按连发极慢。
-  // 依赖只保留真正影响行外观的三项；callbacks 通过 ref 读取，不进入依赖。
+  const selectedRow = focus.zone === 'list' ? focus.row : -1
+  const currentKey = currentMusicId ?? ''
+
+  // 行渲染：依赖只有「选中行 / 当前播放 / 色板」三个稳定值。
+  // P4-d 里 extraData 是拼接字符串、依赖还包含 zone，导致每次都全量重绘。
   const renderQueueRow = useCallback(({ item, index }: { item: LX.Music.MusicInfo, index: number }) => {
-    const focused = zone === 'list' && rowIdx === index
-    const isPlaying = !!currentMusicId && item.id === currentMusicId
+    const focused = index === selectedRow
+    const isPlaying = !!currentKey && item.id === currentKey
     const titleColor = focused
       ? palette.focusSurfaceText
       : (isPlaying ? palette.accentText : palette.text)
@@ -403,16 +302,25 @@ const TVPlayerQueueDrawer = ({
         </Text>
       </Pressable>
     )
-  }, [zone, rowIdx, currentMusicId, palette])
+  }, [selectedRow, currentKey, palette])
+
+  const keyExtractor = useCallback((item: LX.Music.MusicInfo, index: number) => `${item.id}_${index}`, [])
+  const getItemLayout = useCallback((_: unknown, index: number) => ({ length: ROW_STRIDE, offset: ROW_STRIDE * index, index }), [])
+
+  /**
+   * 只有「选中行 / 当前播放」进 extraData。
+   * 行外观依赖色板，但 palette 引用已被 getTVPalette 缓存成常量，
+   * 换主题时 renderQueueRow 身份变化本身就会触发重绘，不需要把 palette 塞进 extraData。
+   */
+  const extraData = useMemo(() => `${selectedRow}_${currentKey}`, [selectedRow, currentKey])
 
   if (!visible) return null
 
-  const hasItems = queue.length > 0
   const subtitle = `${queueSourceName ? `来自「${queueSourceName}」 · ` : ''}${playModeLabel}`
+  const actionFocused = focus.zone === 'actions'
 
   return (
     <View style={styles.root}>
-      {/* 左侧暗遮罩：保留专辑封面与流光氛围透出，触屏轻点即可收起抽屉 */}
       <Pressable
         focusable={false}
         onPress={onClose}
@@ -447,7 +355,7 @@ const TVPlayerQueueDrawer = ({
               style={[
                 styles.actionBtn,
                 { backgroundColor: palette.pillBg, borderColor: palette.border },
-                zone === 'actions' && actionIdx === 0
+                actionFocused && focus.action === 0
                   ? [styles.actionBtnFocused, { backgroundColor: palette.focusBg, borderColor: palette.focusBorder }]
                   : null,
               ]}
@@ -455,8 +363,8 @@ const TVPlayerQueueDrawer = ({
               <Text
                 style={[
                   styles.actionText,
-                  { color: zone === 'actions' && actionIdx === 0 ? palette.focusText : palette.text },
-                  zone === 'actions' && actionIdx === 0 ? styles.actionTextFocused : null,
+                  { color: actionFocused && focus.action === 0 ? palette.focusText : palette.text },
+                  actionFocused && focus.action === 0 ? styles.actionTextFocused : null,
                 ]}
                 numberOfLines={1}
               >
@@ -468,7 +376,7 @@ const TVPlayerQueueDrawer = ({
               style={[
                 styles.actionBtn,
                 { backgroundColor: palette.dangerBg, borderColor: palette.dangerBorder },
-                zone === 'actions' && actionIdx === 1
+                actionFocused && focus.action === 1
                   ? [styles.actionBtnFocused, { backgroundColor: palette.focusDangerBg, borderColor: palette.focusBorder }]
                   : null,
               ]}
@@ -476,8 +384,8 @@ const TVPlayerQueueDrawer = ({
               <Text
                 style={[
                   styles.actionText,
-                  { color: zone === 'actions' && actionIdx === 1 ? '#FFFFFF' : palette.dangerText },
-                  zone === 'actions' && actionIdx === 1 ? styles.actionTextFocused : null,
+                  { color: actionFocused && focus.action === 1 ? '#FFFFFF' : palette.dangerText },
+                  actionFocused && focus.action === 1 ? styles.actionTextFocused : null,
                 ]}
                 numberOfLines={1}
               >
@@ -489,46 +397,22 @@ const TVPlayerQueueDrawer = ({
 
         <View style={[styles.divider, { backgroundColor: palette.line }]} />
 
-        <View
-          style={styles.listWrap}
-          onLayout={event => {
-            const h = event.nativeEvent.layout.height
-            viewportHRef.current = h
-            // state 同步一份，底部留白要随视口高度重算
-            if (Math.abs(h - viewportH) > 1) setViewportH(h)
-            contentHRef.current = queue.length * ROW_STRIDE + computeQueuePaddingBottom(h, ROW_HEIGHT, tvSize(18))
-          }}
-        >
+        <View style={styles.listWrap}>
           <FlatList
             ref={listRef}
             data={queue}
-            keyExtractor={(item, index) => `${item.id}_${index}`}
-            getItemLayout={(_, index) => ({ length: ROW_STRIDE, offset: ROW_STRIDE * index, index })}
+            keyExtractor={keyExtractor}
+            getItemLayout={getItemLayout}
             showsVerticalScrollIndicator={queue.length > 7}
-            scrollEventThrottle={16}
-            onScroll={event => {
-              const y = event.nativeEvent.contentOffset.y
-              scrollYRef.current = y
-              // 只在真实滚动偏离预测值较多时校正，避免和 scrollToOffset 打架
-              if (Math.abs(y - predictedYRef.current) > ROW_HEIGHT) predictedYRef.current = y
-            }}
-            onContentSizeChange={(_, height) => { contentHRef.current = height }}
-            contentContainerStyle={[
-              styles.listContent,
-              // v1.9.34：底部留白让末行也能停在锚点位，不再贴视口底边
-              { paddingBottom: computeQueuePaddingBottom(viewportH, ROW_HEIGHT, tvSize(18)) },
-            ]}
-            // 性能修复（v1.9.33）：行高亮依赖 rowIdx，必须保留在 extraData 里让其刷新；
-            // 真正的瓶颈是 removeClippedSubviews 缺省关闭 → 189 首都常驻内存渲染，
-            // 配合没有虚拟化参数，长按连发时每帧都要处理全部行。
-            // 下面补齐虚拟化参数 + renderItem 抽成 useCallback，把开销压到视口附近。
-            // v1.9.34：锚点滚动会持续预挂载「视口下方约 7 行」，窗口略放大避免白块。
-            extraData={`${zone}_${rowIdx}_${currentMusicId ?? ''}`}
+            // 行高固定且有 getItemLayout，FlatList 自己就能算准位置；
+            // 这里不再监听 onScroll 做位置预测（P4-d 的 predictedYRef 已删）。
+            extraData={extraData}
             removeClippedSubviews
             initialNumToRender={12}
             maxToRenderPerBatch={8}
             windowSize={9}
             updateCellsBatchingPeriod={32}
+            contentContainerStyle={styles.listContent}
             ListEmptyComponent={(
               <View style={styles.emptyBox}>
                 <TVText variant="body" color={palette.subtext}>当前播放列表为空</TVText>
@@ -630,6 +514,8 @@ const styles: Record<string, ViewStyle | TextStyle> = {
   },
   listContent: {
     paddingVertical: tvSize(2),
+    // P4-d 曾在这里动态加「底部留白让末行也能停锚点位」；
+    // 现在滚动交给 viewPosition，末行由 FlatList 自己夹紧，不需要人造留白。
     paddingBottom: tvSize(18),
   },
   emptyBox: {
