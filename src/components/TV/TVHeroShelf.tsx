@@ -23,7 +23,7 @@ const TVHeroShelf = ({ kicker, title, subtitle, image, style, children }: PropsW
         styles.root,
         {
           backgroundColor: palette.glass,
-          borderColor: palette.isLight ? 'rgba(255,255,255,0.82)' : palette.border,
+          borderColor: palette.isLight ? palette.pillBg : palette.border,
         },
         style,
       ]}
@@ -48,7 +48,7 @@ const TVHeroShelf = ({ kicker, title, subtitle, image, style, children }: PropsW
         {subtitle ? <TVText variant="body" color={palette.subtext} style={styles.subtitle} numberOfLines={2}>{subtitle}</TVText> : null}
         <View style={styles.actions}>{children}</View>
       </View>
-      <View style={[styles.coverWrap, { backgroundColor: palette.coverSurface, borderColor: palette.isLight ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.16)' }]}>
+      <View style={[styles.coverWrap, { backgroundColor: palette.coverSurface, borderColor: palette.isLight ? palette.pillBg : palette.coverFrame }]}>
         {image ? <Image url={image} resizeMode="cover" style={styles.cover as ImageStyle} /> : <TVText variant="pageTitle" color={palette.accentText} style={styles.placeholder}>♪</TVText>}
       </View>
     </View>
