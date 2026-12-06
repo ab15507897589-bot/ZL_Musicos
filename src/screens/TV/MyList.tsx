@@ -6,12 +6,19 @@ import TVText from '@/components/TV/TVText'
 import TVPosterCard from '@/components/TV/TVPosterCard'
 import TVGlassPanel from '@/components/TV/TVGlassPanel'
 import type Focusable from '@/components/TV/Focusable'
+import { showTVDialog } from '@/components/TV/TVDialog'
 import { tvColors, tvSize } from '@/theme/tv'
 import { useTVTheme } from '@/theme/tvTheme'
 import { useMyList } from '@/store/list/hook'
 import { getListMusics } from '@/core/list'
 import { getPicUrl } from '@/core/music/online'
 import { getTVUserListCovers, resolvePlaylistCover, saveTVUserListCover, subscribeTVUserListCovers } from '@/core/tvListCovers'
+import {
+  loadTVSonglistHistory,
+  removeTVSonglistHistory,
+  songlistHistoryKey,
+  type TVSonglistHistoryItem,
+} from '@/core/tvSonglistHistory'
 import { debugLog } from '@/utils/nativeModules/utils'
 import { LIST_IDS } from '@/config/constant'
 import { usePlayerMusicInfo } from '@/store/player/hook'
@@ -23,6 +30,7 @@ import { useTVRemoteActions } from '@/utils/hooks/useTVRemoteActions'
 import { tvText } from './labels'
 import { createTVTabs, getSourceName } from './utils'
 import type { TVTabPanelProps } from './tvTabShell'
+import { buildGridFocusProps, resolveGridNeighbors } from './songlistGridFocus'
 
 type FocusNode = ComponentRef<typeof Focusable> | null
 type FocusRefMap = Record<string, FocusNode>
@@ -34,6 +42,7 @@ let lastSonglistResultCache: SonglistResult | null = null
 
 // 面板内边距。抽成常量是为了让「聚焦滚动」的坐标换算与 styles.panel 用同一个值，不会各写一份。
 const PANEL_PADDING = tvSize(28)
+const CARD_GAP = tvSize(18)
 
 function TVMyList({
   componentId,
@@ -107,6 +116,23 @@ function TVMyList({
       global.state_event.off('mylistUpdated', handleListsChanged)
     }
   }, [userSonglists])
+
+  // ── P6 第二行：历史歌单（从推荐/搜索点进去并播放过的平台歌单，最多 20 条）──
+  const [historyItems, setHistoryItems] = useState<TVSonglistHistoryItem[]>([])
+  useEffect(() => {
+    let alive = true
+    void loadTVSonglistHistory().then(list => { if (alive) setHistoryItems(list) }).catch(() => { })
+    const onUpdated = (list: unknown[]) => {
+      if (!alive || !Array.isArray(list)) return
+      setHistoryItems(list as TVSonglistHistoryItem[])
+    }
+    global.app_event.on('tvSonglistHistoryUpdated', onUpdated)
+    return () => {
+      alive = false
+      global.app_event.off('tvSonglistHistoryUpdated', onUpdated)
+    }
+  }, [])
+
   // 手机端操作歌单的结果（由设置页广播），直接显示在本页
   const [importResult, setImportResult] = useState<SonglistResult | null>(() => lastSonglistResultCache)
   const firstCardFocus = useTVFocusRef()
@@ -128,38 +154,39 @@ function TVMyList({
   const contentScrollRef = useRef<ComponentRef<typeof ScrollView>>(null)
   const scrollYRef = useRef(0) // 当前滚动位移（onScroll，仅写 ref → 不触发重渲染）
   const viewportHRef = useRef(0) // ScrollView 可视高度（onLayout）
-  const panelTopRef = useRef(0) // 面板在「滚动内容」坐标系里的 y（onLayout 挂在 ScrollView 直接子节点）
-  const cardBoxes = useRef<Record<string, { y: number, height: number }>>({})
+  // P6：两行各一个面板，各自记录「面板顶在滚动内容坐标系里的 y」
+  const panelTopsRef = useRef<{ mine: number, history: number }>({ mine: 0, history: 0 })
+  const cardBoxes = useRef<Record<string, { y: number, height: number, panel: 'mine' | 'history' }>>({})
   const [gridCols, setGridCols] = useState(4)
   const [gridCardWidth, setGridCardWidth] = useState(tvSize(226))
 
-  const recordCardBox = (key: string, y: number, height: number) => {
+  const recordCardBox = (key: string, panel: 'mine' | 'history', y: number, height: number) => {
     const prev = cardBoxes.current[key]
-    if (prev && prev.y === y && prev.height === height) return
-    cardBoxes.current[key] = { y, height }
+    if (prev && prev.y === y && prev.height === height && prev.panel === panel) return
+    cardBoxes.current[key] = { y, height, panel }
   }
 
-  const allCardKeys = useMemo(
+  // 两行各自的键序列（卡内导航与「首卡焦点」都按行独立算）
+  const mineKeys = useMemo(
     () => ['mylist_love', ...userSonglists.map(item => `mylist_${item.id}`)],
     [userSonglists],
+  )
+  const historyKeys = useMemo(
+    () => historyItems.map(item => `hist_${songlistHistoryKey(item)}`),
+    [historyItems],
   )
   const getCardHandle = (key?: string | null) => (key && cardRefs.current[key] ? findNodeHandle(cardRefs.current[key]) : null)
 
   // 首排卡片获焦时回滚 y=0 完整露出页头；其余排仅在未完整入屏时滚最小距离
   const revealCardRow = useCallback((key: string) => {
     const scroller = contentScrollRef.current
-    const idx = allCardKeys.indexOf(key)
     if (!scroller) return
-    if (idx >= 0 && idx < gridCols) {
-      if (scrollYRef.current > 0) scroller.scrollTo({ y: 0, animated: true })
-      return
-    }
     const box = cardBoxes.current[key]
     const viewport = viewportHRef.current
     if (!box || viewport <= 0) return
     const margin = tvSize(12)
     // 卡片是 grid 的直接子节点，onLayout.y 相对 grid；grid 又在面板内、距面板顶一个 PANEL_PADDING
-    const rowTop = panelTopRef.current + PANEL_PADDING + box.y
+    const rowTop = panelTopsRef.current[box.panel] + PANEL_PADDING + box.y
     const rowBottom = rowTop + box.height
     const y = scrollYRef.current
     if (rowBottom > y + viewport - margin) {
@@ -167,7 +194,43 @@ function TVMyList({
     } else if (rowTop < y + margin) {
       scroller.scrollTo({ y: Math.max(0, rowTop - margin), animated: true })
     }
-  }, [allCardKeys, gridCols])
+  }, [])
+
+  // 网格列数按容器实宽算一次，两行共用（面板同宽同内边距）
+  const handleGridLayout = useCallback((width: number) => {
+    const usableW = Math.max(0, width - 2)
+    const minCardW = tvSize(188)
+    const nextCols = Math.max(2, Math.floor((usableW + CARD_GAP) / (minCardW + CARD_GAP)))
+    const nextWidth = Math.max(120, Math.floor((usableW - CARD_GAP * (nextCols - 1)) / nextCols))
+    setGridCols(prev => (prev === nextCols ? prev : nextCols))
+    setGridCardWidth(prev => (Math.abs(prev - nextWidth) <= 1 ? prev : nextWidth))
+  }, [])
+
+  /**
+   * 行内卡片的四向导航（P6 抽到 songlistGridFocus.ts）。
+   *
+   * 跨行接线：
+   * - 第一行按下 → 第二行同列卡（第二行没有卡就自指，不传错值）
+   * - 第二行按上 → 第一行同列卡
+   * - 第一行按上 → 顶栏 Tab；行首按左 / 行尾按右由引擎兜底（不传 edge 时自指）
+   */
+  const rowFocusProps = (keys: string[], indexInRow: number, row: 'mine' | 'history') => {
+    const neighbors = resolveGridNeighbors({ index: indexInRow, total: keys.length, cols: gridCols })
+    const key = keys[indexInRow]
+    const otherKeys = row === 'mine' ? historyKeys : mineKeys
+    const otherHandle = otherKeys.length
+      ? getCardHandle(otherKeys[Math.min(indexInRow, otherKeys.length - 1)])
+      : null
+    return buildGridFocusProps({
+      neighbors,
+      getLocalHandle: (i) => getCardHandle(keys[i]),
+      selfHandle: getCardHandle(key),
+      crossRowDown: row === 'mine' ? otherHandle : null,
+      crossRowUp: row === 'history' ? otherHandle : null,
+      edgeLeft: null,
+      edgeRight: null,
+    })
+  }
 
   useEffect(() => {
     const handleImportResult = (result: SonglistResult) => {
@@ -247,7 +310,45 @@ function TVMyList({
     pushTVRenameScreen(componentId, { id: list.id, name: list.name })
   }
 
+  // 历史歌单：点开＝回到那个平台歌单（重新拉取，不缓存歌曲）
+  const openHistorySonglist = (item: TVSonglistHistoryItem) => {
+    pushTVDetailScreen(componentId, {
+      type: 'songlist',
+      id: item.id,
+      source: item.source as LX.OnlineSource,
+      title: item.name,
+      subtitle: item.author,
+      songlist: {
+        id: item.id,
+        source: item.source as LX.OnlineSource,
+        name: item.name,
+        author: item.author ?? '',
+        img: item.cover ?? undefined,
+        play_count: item.playCount,
+      },
+    })
+  }
+
+  // 长按历史卡 → 从历史移除（只动历史列表，不动平台歌单）
+  const handleHistoryLongPress = useCallback((item: TVSonglistHistoryItem) => {
+    debugLog(`长按移除历史歌单: ${item.name}`)
+    showTVDialog({
+      title: tvText.historyRemove,
+      message: `「${item.name}」\n${tvText.historyRemoveConfirm}`,
+      buttons: [
+        { label: tvText.cancelAction, tone: 'dark' },
+        {
+          label: tvText.historyRemove,
+          tone: 'danger',
+          autoFocus: true,
+          onPress: () => { void removeTVSonglistHistory({ id: item.id, source: item.source }).catch(() => { }) },
+        },
+      ],
+    })
+  }, [])
+
   const hasLists = userSonglists.length > 0
+  const hasHistory = historyItems.length > 0
 
   const contentBody = (
     <ScrollView
@@ -260,99 +361,115 @@ function TVMyList({
     >
       <View style={styles.header}>
         <TVText variant="pageTitle">{tvText.mySonglists}</TVText>
-        <TVText variant="body" color={palette.subtext} style={styles.subtitle}>{hasLists ? `${userSonglists.length} ${tvText.songlist}` : tvText.emptyMySonglists}</TVText>
+        <TVText variant="body" color={palette.subtext} style={styles.subtitle}>
+          {`${userSonglists.length + 1} ${tvText.songlist}${hasHistory ? ` · ${historyItems.length} ${tvText.songlistSectionHistory}` : ''}`}
+        </TVText>
         <TVText variant="caption" color={palette.dimText} style={styles.hint}>{tvText.myListHint}</TVText>
         <TVText variant="caption" color={palette.dimText} style={styles.hint}>歌单的新建 / 导入 / 删除 / 改名请在手机页操作：设置 → 手机扫码导入</TVText>
       </View>
+
+      {/* ── 第一行：收藏与导入 ────────────────────────────────── */}
+      <TVText variant="sectionTitle" style={styles.rowTitle}>{tvText.songlistSectionMine}</TVText>
+      <TVText variant="caption" color={palette.dimText} style={styles.rowHint}>{tvText.songlistSectionMineHint}</TVText>
       {/* TVGlassPanel 只透传 style/accent、不接受 onLayout，量不到面板在【滚动内容坐标系】里的 y；
           这里外套一层透明 View 专门取这个 y，作为 revealCardRow 的坐标基准 */}
-      <View onLayout={(e) => { panelTopRef.current = e.nativeEvent.layout.y }}>
+      <View onLayout={(e) => { panelTopsRef.current.mine = e.nativeEvent.layout.y }}>
         <TVGlassPanel style={styles.panel}>
           <View
             style={styles.grid}
-            onLayout={(e) => {
-              const usableW = Math.max(0, e.nativeEvent.layout.width - 2)
-              const minCardW = tvSize(188)
-              const gap = tvSize(18)
-              const nextCols = Math.max(2, Math.floor((usableW + gap) / (minCardW + gap)))
-              const nextWidth = Math.max(120, Math.floor((usableW - gap * (nextCols - 1)) / nextCols))
-              setGridCols(prev => (prev === nextCols ? prev : nextCols))
-              setGridCardWidth(prev => (Math.abs(prev - nextWidth) <= 1 ? prev : nextWidth))
-            }}
+            onLayout={(e) => { handleGridLayout(e.nativeEvent.layout.width) }}
           >
             {/* 「我的收藏」常驻卡（v1.9.25 起是本页第一张卡，接管首卡焦点同步）：
                 歌单的新建/导入/删除/改名全部集中在手机页（老板拍板），本页不再放导入入口卡 */}
-            {(() => {
-              const cardNav = (cardIndex: number, key: string) => {
-                const total = allCardKeys.length
-                const cols = Math.max(1, gridCols)
-                const row = Math.floor(cardIndex / cols)
-                const col = cardIndex % cols
-                const lastRow = Math.floor((total - 1) / cols)
-                const selfHandle = getCardHandle(key) ?? undefined
-                const upKey = row === 0 ? null : allCardKeys[cardIndex - cols]
-                const downKey = cardIndex + cols < total
-                  ? allCardKeys[cardIndex + cols]
-                  : (row < lastRow ? allCardKeys[total - 1] : null)
-                const leftKey = col === 0 ? null : allCardKeys[cardIndex - 1]
-                const rightKey = (col === cols - 1 || cardIndex === total - 1) ? null : allCardKeys[cardIndex + 1]
-                return {
-                  nextFocusUp: row === 0 ? (getActiveTabHandle() ?? selfHandle) : (getCardHandle(upKey) ?? selfHandle),
-                  nextFocusDown: downKey ? (getCardHandle(downKey) ?? selfHandle) : selfHandle,
-                  nextFocusLeft: leftKey ? (getCardHandle(leftKey) ?? selfHandle) : selfHandle,
-                  nextFocusRight: rightKey ? (getCardHandle(rightKey) ?? selfHandle) : selfHandle,
-                }
-              }
+            <TVPosterCard
+              key="mylist_love"
+              ref={getCardRefCallback('mylist_love', true) as any}
+              title="我的收藏"
+              subtitle={`收藏 · ${songCounts[LIST_IDS.LOVE] ?? '…'} 首`}
+              size="medium"
+              cardWidth={gridCardWidth}
+              tint={tvColors.warn}
+              coverFallback="music"
+              image={cardCovers[LIST_IDS.LOVE] || undefined}
+              onPress={() => {
+                pushTVDetailScreen(componentId, { type: 'userlist', id: LIST_IDS.LOVE, title: '我的收藏', subtitle: '收藏', userlist: { id: LIST_IDS.LOVE, name: '我的收藏', locationUpdateTime: null } as unknown as LX.List.UserListInfo })
+              }}
+              onFocus={() => { revealCardRow('mylist_love') }}
+              onLayout={(e) => { recordCardBox('mylist_love', 'mine', e.nativeEvent.layout.y, e.nativeEvent.layout.height) }}
+              {...rowFocusProps(mineKeys, 0, 'mine')}
+            />
+            {userSonglists.map((item, index) => {
+              const key = `mylist_${item.id}`
               return (
-                <>
-                  <TVPosterCard
-                    key="mylist_love"
-                    ref={getCardRefCallback('mylist_love', true) as any}
-                    title="我的收藏"
-                    subtitle={`收藏 · ${songCounts[LIST_IDS.LOVE] ?? '…'} 首`}
-                    size="medium"
-                    cardWidth={gridCardWidth}
-                    tint={tvColors.warn}
-                    coverFallback="music"
-                    image={cardCovers[LIST_IDS.LOVE] || undefined}
-                    onPress={() => {
-                      pushTVDetailScreen(componentId, { type: 'userlist', id: LIST_IDS.LOVE, title: '我的收藏', subtitle: '收藏', userlist: { id: LIST_IDS.LOVE, name: '我的收藏', locationUpdateTime: null } as unknown as LX.List.UserListInfo })
-                    }}
-                    onFocus={() => { revealCardRow('mylist_love') }}
-                    onLayout={(e) => { recordCardBox('mylist_love', e.nativeEvent.layout.y, e.nativeEvent.layout.height) }}
-                    {...cardNav(0, 'mylist_love')}
-                  />
-                  {userSonglists.map((item, index) => {
-                    const key = `mylist_${item.id}`
-                    return (
-                      <TVPosterCard
-                        key={key}
-                        ref={getCardRefCallback(key) as any}
-                        title={item.name}
-                        subtitle={`${item.source ? getSourceName(item.source) : tvText.songlist} · ${songCounts[item.id] ?? '…'} 首`}
-                        meta={tvText.longPressManage}
-                        size="medium"
-                        cardWidth={gridCardWidth}
-                        tint={index % 2 ? tvColors.primary : tvColors.purple}
-                        coverFallback="music"
-                        image={(savedCovers[item.id] || cardCovers[item.id]) || undefined}
-                        onPress={() => { openMySonglist(item) }}
-                        onLongPress={() => { handleManageSonglistLogged(item) }}
-                        onFocus={() => { revealCardRow(key) }}
-                        onLayout={(e) => { recordCardBox(key, e.nativeEvent.layout.y, e.nativeEvent.layout.height) }}
-                        {...cardNav(index + 1, key)}
-                      />
-                    )
-                  })}
-                </>
+                <TVPosterCard
+                  key={key}
+                  ref={getCardRefCallback(key) as any}
+                  title={item.name}
+                  subtitle={`${item.source ? getSourceName(item.source) : tvText.songlist} · ${songCounts[item.id] ?? '…'} 首`}
+                  meta={tvText.longPressManage}
+                  size="medium"
+                  cardWidth={gridCardWidth}
+                  tint={index % 2 ? tvColors.primary : tvColors.purple}
+                  coverFallback="music"
+                  image={(savedCovers[item.id] || cardCovers[item.id]) || undefined}
+                  onPress={() => { openMySonglist(item) }}
+                  onLongPress={() => { handleManageSonglistLogged(item) }}
+                  onFocus={() => { revealCardRow(key) }}
+                  onLayout={(e) => { recordCardBox(key, 'mine', e.nativeEvent.layout.y, e.nativeEvent.layout.height) }}
+                  {...rowFocusProps(mineKeys, index + 1, 'mine')}
+                />
               )
-            })()}
+            })}
           </View>
           {importResult
             ? <TVText variant="caption" color={importResult.ok ? palette.accentText : palette.warnText} style={styles.resultLine}>{`${tvText.lastImportResult}${importResult.message}`}</TVText>
             : null}
         </TVGlassPanel>
       </View>
+
+      {/* ── 第二行：历史歌单（P6）─────────────────────────────── */}
+      <View style={styles.rowGap} />
+      <TVText variant="sectionTitle" style={styles.rowTitle}>{tvText.songlistSectionHistory}</TVText>
+      <TVText variant="caption" color={palette.dimText} style={styles.rowHint}>{tvText.songlistSectionHistoryHint}</TVText>
+      <View onLayout={(e) => { panelTopsRef.current.history = e.nativeEvent.layout.y }}>
+        <TVGlassPanel style={styles.panel}>
+          {hasHistory ? (
+            <View
+              style={styles.grid}
+              onLayout={(e) => { handleGridLayout(e.nativeEvent.layout.width) }}
+            >
+              {historyItems.map((item, index) => {
+                const key = `hist_${songlistHistoryKey(item)}`
+                return (
+                  <TVPosterCard
+                    key={key}
+                    ref={getCardRefCallback(key) as any}
+                    title={item.name}
+                    subtitle={item.author ? `${item.author} · ${getSourceName(item.source)}` : getSourceName(item.source)}
+                    meta={tvText.historyRemove}
+                    size="medium"
+                    cardWidth={gridCardWidth}
+                    tint={index % 2 ? tvColors.purple : tvColors.green}
+                    coverFallback="music"
+                    image={item.cover || undefined}
+                    onPress={() => { openHistorySonglist(item) }}
+                    onLongPress={() => { handleHistoryLongPress(item) }}
+                    onFocus={() => { revealCardRow(key) }}
+                    onLayout={(e) => { recordCardBox(key, 'history', e.nativeEvent.layout.y, e.nativeEvent.layout.height) }}
+                    {...rowFocusProps(historyKeys, index, 'history')}
+                  />
+                )
+              })}
+            </View>
+          ) : (
+            <View style={styles.emptyBox}>
+              <TVText variant="body" color={palette.subtext}>{tvText.emptySonglistHistory}</TVText>
+              <TVText variant="caption" color={palette.dimText} style={styles.emptyHint}>{tvText.emptySonglistHistoryHint}</TVText>
+            </View>
+          )}
+        </TVGlassPanel>
+      </View>
+      <View style={styles.bottomSpace} />
     </ScrollView>
   )
 
@@ -372,25 +489,14 @@ const styles: Record<string, ViewStyle | TextStyle | any> = {
   subtitle: { marginTop: tvSize(8) },
   hint: { marginTop: tvSize(10) },
   panel: { padding: PANEL_PADDING },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: tvSize(18) },
-  // 入口卡：与歌单卡同排的方形卡（宽度沿用原来的 460），用「虚线边框 + ＋ 号」与歌单卡区分，
-  // 刻意不改成独占整行的横幅 —— 横幅会造成明显布局位移，而焦点可达性已由引擎「同带优先」解决，
-  // 卡片换行后的可见性由本页新补的「聚焦即滚动」保证。
-  importCard: {
-    width: tvSize(460),
-    borderRadius: tvSize(18),
-    borderWidth: 2,
-    borderStyle: 'dashed',
-    borderColor: tvColors.border,
-    backgroundColor: 'rgba(255,255,255,0.04)',
-    padding: tvSize(18),
-    gap: tvSize(8),
-  },
-  importCardFocus: { borderColor: tvColors.primaryHigh, borderStyle: 'solid', backgroundColor: 'rgba(255,255,255,0.08)' },
-  importHead: { flexDirection: 'row', alignItems: 'center', gap: tvSize(10) },
-  importPlus: { color: tvColors.primaryHigh },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: CARD_GAP },
+  rowTitle: { marginTop: tvSize(6) },
+  rowHint: { marginTop: tvSize(6), marginBottom: tvSize(12) },
+  rowGap: { height: tvSize(26) },
+  emptyBox: { gap: tvSize(10), paddingVertical: tvSize(10) },
   emptyHint: { lineHeight: tvSize(22) },
   resultLine: { marginTop: tvSize(16), lineHeight: tvSize(22) },
+  bottomSpace: { height: tvSize(60) },
 }
 
 export default memo(TVMyList)
