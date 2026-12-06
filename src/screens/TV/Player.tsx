@@ -11,12 +11,14 @@ import TVTouchBackButton from '@/components/TV/TVTouchBackButton'
 import TVAuroraBackdrop from '@/components/TV/TVAuroraBackdrop'
 import TVKaraokeLyricLine from '@/components/TV/TVKaraokeLyricLine'
 import TVPlayerQueueDrawer from '@/components/TV/TVPlayerQueueDrawer'
+import TVTopInfoSheet from '@/components/TV/TVTopInfoSheet'
 import TVDialog from '@/components/TV/TVDialog'
 import { focusTVTargetByRef } from '@/components/TV/tvFocusManager'
 import { useNavigationComponentDidDisappear } from '@/navigation/hooks'
 import { getTVLayoutMetrics, tvColors, tvFont, tvSize } from '@/theme/tv'
 import { useTVTheme } from '@/theme/tvTheme'
 import { pop } from '@/navigation'
+import { pushTVDetailScreen, pushTVSingerScreen } from '@/navigation/navigation'
 import { useIsPlay, usePlayMusicInfo, usePlayerMusicInfo, useProgress } from '@/store/player/hook'
 import { useMyList } from '@/store/list/hook'
 import listState from '@/store/list/state'
@@ -113,6 +115,8 @@ function TVPlayer({ componentId }: { componentId: string }) {
   // 控制舱（v1.9.25 收口重构）：控制栏显隐/焦点计数/按键路由/直控门控/返回键拦截/
   // 切歌锁存/全屏歌词/内容再平衡全部收拢在 usePlayerControlDeck，本组件只做视图组合。
   // 按键语义总表见 usePlayerControlDeck.ts 头部注释
+  // P5：顶部信息浮层（控制栏已显示时按 ↑ 弹出）
+  const [topSheetOpen, setTopSheetOpen] = useState(false)
   const {
     controlsVisible: showControls,
     hideKey,
@@ -138,6 +142,7 @@ function TVPlayer({ componentId }: { componentId: string }) {
     onPrev: () => { void playPrev() },
     onNext: () => { void playNext() },
     onStepFullscreenLyricSize: handleStepFullscreenLyricSize,
+    onOpenTopSheet: () => { if (musicInfo.id) setTopSheetOpen(true) },
   })
   // 专辑主色动态流光背景（借鉴 Coda / Apple Music）：换歌时从封面取主色并派生 4 组流光光球
   const [dominant, setDominant] = useState<string | null>(null)
@@ -249,6 +254,77 @@ function TVPlayer({ componentId }: { componentId: string }) {
   const handleManageQueueItem = useCallback((item: LX.Music.MusicInfo) => {
     openTrackActionMenu(item, '播放页列表', () => { setQueueDrawerOpen(false) })
   }, [openTrackActionMenu])
+
+  /**
+   * P5 顶部浮层的两个跳转。
+   *
+   * - 查看歌手 → pushTVSingerScreen（现有页，按名字实时检索）
+   * - 查看专辑 → pushTVDetailScreen 的 album 分支（Detail.tsx 已完整支持专辑布局与 getTVAlbumDetail）
+   * 两者都先收起浮层与抽屉，避免 setTVDialogActive 计数残留把目标页按键冻住。
+   */
+  const handleOpenSinger = useCallback(() => {
+    const singerName = musicInfo.singer || (playMusicInfo.musicInfo as any)?.singer
+    if (!singerName) return
+    setTopSheetOpen(false)
+    setQueueDrawerOpen(false)
+    pushTVSingerScreen(componentId, {
+      name: singerName,
+      source: musicSource as any,
+      avatar: musicInfo.pic ?? undefined,
+      from: '播放页',
+    })
+  }, [componentId, musicInfo.pic, musicInfo.singer, musicSource, playMusicInfo.musicInfo])
+
+  const handleOpenAlbum = useCallback(() => {
+    const raw = playMusicInfo.musicInfo as LX.Music.MusicInfoOnline | null | undefined
+    const albumId = raw?.meta?.albumId
+    const albumName = raw?.meta?.albumName
+    if (!albumId || !albumName || !musicSource) return
+    setTopSheetOpen(false)
+    setQueueDrawerOpen(false)
+    pushTVDetailScreen(componentId, {
+      type: 'album',
+      id: String(albumId),
+      source: musicSource as any,
+      title: String(albumName),
+      subtitle: musicInfo.singer || undefined,
+      cover: musicInfo.pic ?? undefined,
+      album: {
+        id: String(albumId),
+        source: musicSource as any,
+        name: String(albumName),
+        singer: musicInfo.singer ?? '',
+        cover: musicInfo.pic ?? null,
+      } as any,
+    })
+  }, [componentId, musicInfo.pic, musicInfo.singer, musicSource, playMusicInfo.musicInfo])
+
+  const closeTopSheet = useCallback(() => {
+    setTopSheetOpen(false)
+    // 收起后把焦点还回播放键，避免浮层关闭后焦点悬空
+    requestAnimationFrame(() => {
+      if (playFocus.ref.current) void focusTVTargetByRef(playFocus.ref.current)
+    })
+  }, [playFocus.ref])
+
+  const topSheetActions = useMemo(() => {
+    const raw = playMusicInfo.musicInfo as LX.Music.MusicInfoOnline | null | undefined
+    const hasAlbum = !!(raw?.meta?.albumId && raw?.meta?.albumName)
+    return [
+      {
+        id: 'singer',
+        label: '查看歌手',
+        onPress: handleOpenSinger,
+        disabled: !musicInfo.singer && !(raw as any)?.singer,
+      },
+      {
+        id: 'album',
+        label: '查看专辑',
+        onPress: handleOpenAlbum,
+        disabled: !hasAlbum,
+      },
+    ]
+  }, [handleOpenAlbum, handleOpenSinger, musicInfo.singer, playMusicInfo.musicInfo])
 
   // 控制栏焦点链（P7-b）：按可见按钮数组生成相邻关系，替代逐条硬编码 nextFocus*
   // 音质信息在 playMusicInfo.musicInfo.meta.qualitys（playerState.musicInfo 不带 meta）
@@ -647,6 +723,15 @@ function TVPlayer({ componentId }: { componentId: string }) {
             </TVNowPlayingDock>
           </View>
         ) : null}
+        <TVTopInfoSheet
+          visible={topSheetOpen}
+          componentId={componentId}
+          cover={musicInfo.pic}
+          title={musicInfo.name || tvText.welcome}
+          subtitle={musicInfo.id ? (musicInfo.singer || tvText.unknownSinger) : undefined}
+          actions={topSheetActions}
+          onClose={closeTopSheet}
+        />
         <TVPlayerQueueDrawer
           visible={queueDrawerOpen}
           componentId={componentId}
