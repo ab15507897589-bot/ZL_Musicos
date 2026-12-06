@@ -1,5 +1,5 @@
 import { test, eq, ok } from './harness'
-import { buildAuroraPalette, hslToHex, parseHexColor, rgbToHsl } from '../src/screens/TV/playerAurora'
+import { buildAuroraPalette, hslToHex, parseHexColor, resolveCoverHueOffset, resolveThemeHue, rgbToHsl } from '../src/screens/TV/playerAurora'
 import {
   computeWordProgress,
   parseLxLyric,
@@ -18,7 +18,7 @@ import {
 } from '../src/theme/tvPalette'
 import { resolvePlaylistCover } from '../src/core/tvListCoversLogic'
 
-test('流光背景调色：主色派生 4 组和谐光球并区分深色/浅色通透度', () => {
+test('流光背景调色（P7-c）：底色跟主题，光球以主题色相为基准', () => {
   const rgb = parseHexColor('#3B82F6')
   ok(!!rgb && rgb.r === 59 && rgb.g === 130 && rgb.b === 246)
   eq(parseHexColor('bad'), null)
@@ -27,13 +27,54 @@ test('流光背景调色：主色派生 4 组和谐光球并区分深色/浅色�
   ok(hsl.h > 205 && hsl.h < 225)
   ok(/^#[0-9a-f]{6}$/.test(hslToHex(hsl.h, hsl.s, hsl.l)))
 
-  const dark = buildAuroraPalette('#E11D48', false)
-  const light = buildAuroraPalette('#E11D48', true)
+  // 底色必须来自主题画布，而不是固定的 #070911
+  const dark = buildAuroraPalette({
+    themeCanvas: '#0A0D14',
+    themeAccent: '#4ADE80',
+    dominantColor: '#E11D48',
+    isLight: false,
+  })
+  eq(dark.baseBg, '#0A0D14', '深色画布必须跟主题，不能固定深蓝黑')
   ok(dark.orb1 !== dark.orb2 && dark.orb2 !== dark.orb3)
-  ok(light.baseBg === '#F2F4F8' && light.orbOpacityScale < dark.orbOpacityScale)
 
-  const fallback = buildAuroraPalette(null, false)
+  const light = buildAuroraPalette({
+    themeCanvas: '#F2F4F8',
+    themeAccent: '#22D3EE',
+    isLight: true,
+  })
+  eq(light.baseBg, '#F2F4F8')
+  ok(light.orbOpacityScale < dark.orbOpacityScale, '浅色通透度必须低于深色')
+
+  // 无封面主色也能出合法色值
+  const fallback = buildAuroraPalette({ themeCanvas: '#070911', themeAccent: '#4DA3FF' })
   ok(/^#[0-9a-f]{6}$/.test(fallback.orb1))
+})
+
+test('流光背景调色（P7-c）：不同主题给出不同光球色（这是「换主题看得出」的关键）', () => {
+  const walkman = buildAuroraPalette({ themeCanvas: '#0A0D14', themeAccent: '#4ADE80' })
+  const sakura = buildAuroraPalette({ themeCanvas: '#12101A', themeAccent: '#FF7EB6' })
+  const ocean = buildAuroraPalette({ themeCanvas: '#061318', themeAccent: '#22D3EE' })
+  ok(walkman.orb1 !== sakura.orb1, '随身听与樱的光球色必须不同')
+  ok(walkman.orb1 !== ocean.orb1, '随身听与深海的光球色必须不同')
+  ok(walkman.baseBg !== sakura.baseBg, '画布底色也必须不同')
+})
+
+test('流光背景调色（P7-c）：撞色封面不夺走主题色相', () => {
+  const themeHue = resolveThemeHue('#4ADE80')
+  // 绿色主题 + 红色封面：差异远超 90°，应该零偏移
+  eq(resolveCoverHueOffset('#E11D48', themeHue), 0)
+  // 同色系封面：给一点温度变化，但限幅 ±22°
+  const near = resolveCoverHueOffset('#22D3AE', themeHue)
+  ok(Math.abs(near) <= 22)
+  // 中性灰封面不参与
+  eq(resolveCoverHueOffset('#808080', themeHue), 0)
+  eq(resolveCoverHueOffset(null, themeHue), 0)
+})
+
+test('流光背景调色（P7-c）：主题色相解析失败回退 222', () => {
+  eq(resolveThemeHue('#4ADE80') > 90 && resolveThemeHue('#4ADE80') < 150, true)
+  eq(resolveThemeHue('bad'), 222)
+  eq(resolveThemeHue(null), 222)
 })
 
 test('逐字歌词分词：汉字逐字拆分、英文整词保留尾随空格不断词', () => {
@@ -109,9 +150,11 @@ test('多配色主题（v1.9.33）：5 套种子派生完整色板，浅色自�
     ok(!!seed)
     const dark = getTVPalette(false, opt.id)
     const light = getTVPalette(true, opt.id)
-    // 深色：底色用种子、焦点面仍是珍珠白（保证对比度）
+    // 深色：底色用种子；焦点面在 P7-c 起跟随主题 accent 提亮（不再统一珍珠白）
     eq(dark.bgDeep, seed.bgDeep)
-    eq(dark.focusBg, '#F7F9FC')
+    ok(/^#[0-9A-F]{6}$/i.test(dark.focusBg), `焦点面应是合法十六进制: ${dark.focusBg}`)
+    // 但必须足够亮，保证深墨文字可读（对比度闸，见 tvThemeConsistency.test.ts）
+    ok(relativeLuminance(dark.focusBg) >= 0.72, `${opt.id} 焦点面亮度过低: ${dark.focusBg}`)
     ok(dark.accent.length > 0)
     ok(dark.text.length > 0)
     // 浅色：焦点面是纯白，文字深墨
@@ -139,7 +182,9 @@ test('多配色主题（v1.9.33）：5 套种子派生完整色板，浅色自�
 
 test('全局深/浅色板与歌单封面解析：分层大厂焦点配色、保留 http 封面并优先展示收藏封面', () => {  const dark = getTVPalette(false)
   const light = getTVPalette(true)
-  eq(dark.focusBg, '#F7F9FC')
+  // P7-c：深色焦点面跟随 aurora accent 提亮，仍是可读的明亮表面
+  ok(/^#[0-9A-F]{6}$/i.test(dark.focusBg))
+  ok(relativeLuminance(dark.focusBg) >= 0.72, '深色焦点面必须足够亮以承载深墨文字')
   eq(dark.focusText, '#0B101B')
   // 浅色模式下 focusBg 取该主题的强调色（默认 aurora = 天蓝派生）
   eq(light.focusSurfaceBg, '#FFFFFF')
