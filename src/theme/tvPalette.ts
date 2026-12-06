@@ -500,11 +500,27 @@ export const resolveTVThemeColor = (raw?: string | null): TVThemeColorId => {
   return hit ? hit.id : 'aurora'
 }
 
-/** 按「明暗 + 配色」取完整色板 */
+/**
+ * 按「明暗 + 配色」取完整色板。
+ *
+ * v1.9.35（P7-b）**必须带缓存**：buildTVDarkPalette / buildTVLightPalette 每次调用都会
+ * 新建一个 55 键的对象。全端有上百个组件调 useTVTheme()，若不缓存：
+ *   - 每个组件拿到的 palette 引用都不同 → 依赖 palette 的 memo/useCallback 全部失效；
+ *   - 队列列表 renderItem 的依赖里含 palette → 任意父组件重渲染都会生成新的 renderItem，
+ *     FlatList 于是全量重绘可见行，长按连发时直接卡死。
+ * 色板是纯函数产物（输入只有 isLight + themeColor），按这对键缓存即可恒定同一引用。
+ */
+const paletteCache = new Map<string, TVPalette>()
+
 export const getTVPalette = (
   isLight: boolean,
   themeColor: TVThemeColorId = 'aurora',
 ): TVPalette => {
+  const key = `${isLight ? 'light' : 'dark'}|${themeColor}`
+  const cached = paletteCache.get(key)
+  if (cached) return cached
   const seed = TV_THEME_SEEDS[themeColor] ?? TV_THEME_SEEDS.aurora
-  return isLight ? buildTVLightPalette(seed) : buildTVDarkPalette(seed)
+  const palette = isLight ? buildTVLightPalette(seed) : buildTVDarkPalette(seed)
+  paletteCache.set(key, palette)
+  return palette
 }
