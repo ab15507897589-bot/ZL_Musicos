@@ -100,6 +100,8 @@ declare global {
        * 主题配色方案（与深色/浅色叠加生效，默认极光）
        */
       'tv.themeColor': 'aurora' | 'walkman' | 'sakura' | 'ocean' | 'amber'
+      /** P7-f：性能模式（流光降级，低端盒子用） */
+      'tv.lowPowerMode': boolean
 
       /**
        * 音源名称类型，原名、别名
