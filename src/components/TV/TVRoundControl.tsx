@@ -36,10 +36,20 @@ const TVRoundControl = forwardRef<any, Props>(({ label, iconName, primary, light
         borderColor: palette.controlBorder
       }
 
+  /**
+   * 焦点态配色。
+   *
+   * P7-d 修复：上一版 primary 焦点态用 focusSurfaceBg + focusSurfaceBorder，
+   * 两者都是「提亮后的近白」，于是随身听主题下光标停在播放键时**整圈变白**
+   * （用户反馈「绿色光标停在播放按键时，整个按键呈全白色圈圈」）。
+   *
+   * 现在 primary 焦点态走 accent 系：accentBg 底 + accent 边框 + accent 图标，
+   * 既明显是主题色，又能看出「当前焦点在这里」。
+   */
   const focusStyle: ViewStyle = primary
     ? {
-        backgroundColor: isLight ? palette.focusSurfaceBg : palette.focusBg,
-        borderColor: palette.focusSurfaceBorder,
+        backgroundColor: palette.accentBg,
+        borderColor: palette.accent,
         borderWidth: 3,
         transform: [{ scale: 1.08 }]
       }
@@ -49,12 +59,9 @@ const TVRoundControl = forwardRef<any, Props>(({ label, iconName, primary, light
         transform: [{ scale: 1.08 }]
       }
 
-  // 图标色：主按钮未聚焦时用 accent 上的可读色，常规钮用主题正文色
+  // 图标色：主按钮聚焦时用 accent 文字色（在 accentBg 上可读），常规钮用主题正文色
   const iconColor = (focused: boolean): string => {
-    if (primary) {
-      if (focused) return palette.focusText
-      return isLight ? palette.focusText : palette.focusText
-    }
+    if (primary) return focused ? palette.accentText : palette.focusText
     return focused ? palette.focusText : palette.controlIcon
   }
 
