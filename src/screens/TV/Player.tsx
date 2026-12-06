@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Animated, ImageBackground, Pressable, ScrollView, useWindowDimensions, View, type ImageStyle, type TextStyle, type ViewStyle } from 'react-native'
 import Image, { defaultHeaders } from '@/components/common/Image'
 import TVAppleScaffold from '@/components/TV/TVAppleScaffold'
@@ -31,10 +31,13 @@ import { useTVNavigationBack } from '@/utils/hooks/useTVNavigationBack'
 import { getDominantColor } from '@/utils/nativeModules/utils'
 import { useLrcPlay, useLrcSet } from '@/plugins/lyric'
 import { LIST_IDS, MUSIC_TOGGLE_MODE, MUSIC_TOGGLE_MODE_LIST } from '@/config/constant'
-import { tvText } from './labels'
+import { addListMusics, getListMusics, removeListMusics } from '@/core/list'
+import { showTVDialog } from '@/components/TV/TVDialog'
+import { dot, tvText } from './labels'
 import { getPlayModeName, normalizeMusicInfo } from './utils'
 import { resolvePlayerSourceLabel } from './tvPreferences'
 import { getFullscreenLyricMetrics, resolveTVFullscreenLyricSize, stepTVFullscreenLyricSize } from './fullscreenLyricScale'
+import { QUALITY_OPTIONS, qualityLabel, resolveNowPlayingQualityLabel } from './playerQuality'
 import { isDisplayLyric } from './lyricFilter'
 import { buildLyricWindow } from './playerLyrics'
 import { buildAuroraPalette } from './playerAurora'
@@ -95,6 +98,15 @@ function TVPlayer({ componentId }: { componentId: string }) {
   const userApiList = useUserApiList()
   const queueList = useTVFetchedMusicList()
   const myLists = useMyList()
+  // P6：收藏态与「这首歌此刻的音质」。收藏判据用歌曲 id（收藏列表按「最前」插入会整体位移）
+  const [loved, setLoved] = useState(false)
+  const lovedRef = useRef(false)
+  lovedRef.current = loved
+  const preferredQuality = useSettingValue('player.playQuality')
+  const currentQualityLabel = useMemo(() => {
+    const meta = (playMusicInfo.musicInfo as LX.Music.MusicInfoOnline | null | undefined)?.meta
+    return resolveNowPlayingQualityLabel({ preferred: preferredQuality ?? '128k', qualitys: meta?.qualitys })
+  }, [playMusicInfo.musicInfo, preferredQuality])
   const queueSourceName = myLists.find(l => l.id === listState.tempListMeta.id)?.name ?? null
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(false)
   const {
@@ -110,6 +122,8 @@ function TVPlayer({ componentId }: { componentId: string }) {
   const nextFocus = useTVFocusRef()
   const modeFocus = useTVFocusRef()
   const queueFocus = useTVFocusRef()
+  const favoriteFocus = useTVFocusRef()
+  const qualityFocus = useTVFocusRef()
   const lyricFocus = useTVFocusRef()
   const progressPercent = Math.max(0, Math.min(progress.progress * 100, 100))
   // 控制舱（v1.9.25 收口重构）：控制栏显隐/焦点计数/按键路由/直控门控/返回键拦截/
@@ -299,6 +313,73 @@ function TVPlayer({ componentId }: { componentId: string }) {
     })
   }, [componentId, musicInfo.pic, musicInfo.singer, musicSource, playMusicInfo.musicInfo])
 
+  /**
+   * 收藏态同步（P6）。与 Detail.tsx 同款：读 LIST_IDS.LOVE 的歌曲 id 集合，并订阅
+   * myListMusicUpdate（在歌单页收藏/取消收藏后，播放页角标也要跟着变）。
+   */
+  useEffect(() => {
+    let alive = true
+    const sync = async() => {
+      const id = musicInfo.id
+      if (!id) {
+        if (alive) setLoved(false)
+        return
+      }
+      try {
+        const musics = await getListMusics(LIST_IDS.LOVE)
+        if (alive) setLoved(musics.some(m => m.id === id))
+      } catch {
+        if (alive) setLoved(false)
+      }
+    }
+    void sync()
+    const onUpdate = (ids: string[]) => {
+      if (Array.isArray(ids) && ids.includes(LIST_IDS.LOVE)) void sync()
+    }
+    global.app_event.on('myListMusicUpdate', onUpdate)
+    return () => {
+      alive = false
+      global.app_event.off('myListMusicUpdate', onUpdate)
+    }
+  }, [musicInfo.id])
+
+  const handleToggleFavorite = useCallback(() => {
+    revealControls()
+    const raw = playMusicInfo.musicInfo as LX.Music.MusicInfo | null | undefined
+    if (!musicInfo.id || !raw) return
+    const willLove = !lovedRef.current
+    // 先动 UI：遥控器按下必须有立即反馈；落库失败再回滚并弹窗
+    setLoved(willLove)
+    const task = willLove
+      ? addListMusics(LIST_IDS.LOVE, [raw], 'top')
+      : removeListMusics(LIST_IDS.LOVE, [musicInfo.id])
+    void task.catch(() => {
+      setLoved(!willLove)
+      showTVDialog({
+        title: tvText.favoriteFailed,
+        message: willLove ? '没能写入「我的收藏」，请稍后重试。' : '没能从「我的收藏」移除，请稍后重试。',
+        buttons: [{ label: tvText.knowIt, tone: 'primary' }],
+      })
+    })
+  }, [musicInfo.id, playMusicInfo.musicInfo, revealControls])
+
+  const handleOpenQualityPicker = useCallback(() => {
+    revealControls()
+    const current = preferredQuality ?? '128k'
+    showTVDialog({
+      title: tvText.qualityPanelTitle,
+      message: `${tvText.qualityNow}${dot}${qualityLabel(current)}${dot}${tvText.qualityPanelHint}`,
+      buttons: [
+        ...QUALITY_OPTIONS.map(o => ({
+          label: (current == o.q ? '● ' : '') + o.label,
+          tone: (current == o.q ? 'primary' : 'dark') as 'primary' | 'dark',
+          onPress: () => { updateSetting({ 'player.playQuality': o.q }) },
+        })),
+        { label: tvText.cancelAction, tone: 'dark' },
+      ],
+    })
+  }, [preferredQuality, revealControls])
+
   const closeTopSheet = useCallback(() => {
     setTopSheetOpen(false)
     // 收起后把焦点还回播放键，避免浮层关闭后焦点悬空
@@ -344,9 +425,11 @@ function TVPlayer({ componentId }: { componentId: string }) {
       play: playFocus.getNodeHandle(),
       next: nextFocus.getNodeHandle(),
       queue: queueFocus.getNodeHandle(),
+      favorite: favoriteFocus.getNodeHandle(),
+      quality: qualityFocus.getNodeHandle(),
     }
     return resolveControlFocusProps(id, controlNeighbors, handles)
-  }, [controlNeighbors, modeFocus, prevFocus, playFocus, nextFocus, queueFocus])
+  }, [controlNeighbors, favoriteFocus, modeFocus, nextFocus, playFocus, prevFocus, qualityFocus, queueFocus])
 
   // 播放页被压栈（例如从抽屉长按跳转歌手页）时自动收起抽屉与二级弹窗，释放 setTVDialogActive 锁
   useNavigationComponentDidDisappear(componentId, useCallback(() => {
@@ -713,6 +796,11 @@ function TVPlayer({ componentId }: { componentId: string }) {
                     return <TVRoundControl key={id} ref={playFocus.ref as any} label={showAsPlaying ? tvText.pause : tvText.playNow} iconName={showAsPlaying ? 'pause' : 'play'} primary light={isLightTheme} size={appleLayout.controlPrimary} onPress={handleTogglePlay} onTVFocusChange={handleControlFocusChange} hasTVPreferredFocus {...neighbors} />
                   case 'next':
                     return <TVRoundControl key={id} ref={nextFocus.ref as any} label={tvText.controlNext} iconName="nextMusic" light={isLightTheme} size={appleLayout.controlSmall} onPress={() => { revealControls(); void playNext() }} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlNext} {...neighbors} />
+                  case 'favorite':
+                    // P6：收藏钮用文字符号（icoMoon 的 love 只有实心一种，区分不出未收藏态）
+                    return <TVRoundControl key={id} ref={favoriteFocus.ref as any} label={loved ? '♥' : '♡'} light={isLightTheme} size={appleLayout.controlSmall} onPress={handleToggleFavorite} onTVFocusChange={handleControlFocusChange} accessibilityLabel={loved ? tvText.controlFavorited : tvText.controlFavorite} textStyle={{ color: loved ? '#FF5B5B' : undefined }} {...neighbors} />
+                  case 'quality':
+                    return <TVRoundControl key={id} ref={qualityFocus.ref as any} label={currentQualityLabel} light={isLightTheme} size={appleLayout.controlSmall} onPress={handleOpenQualityPicker} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlQuality} textStyle={{ fontSize: Math.max(11, Math.round(appleLayout.controlSmall * 0.30)) }} {...neighbors} />
                   case 'queue':
                     return <TVRoundControl key={id} ref={queueFocus.ref as any} label="播放列表" iconName="menu" light={isLightTheme} size={appleLayout.controlSmall} onPress={handleOpenQueueDrawer} onTVFocusChange={handleControlFocusChange} accessibilityLabel="播放列表" {...neighbors} />
                   default:
