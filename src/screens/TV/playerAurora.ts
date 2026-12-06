@@ -1,9 +1,16 @@
 /**
  * 借鉴 Coda / Apple Music 的动态流光背景调色引擎（纯逻辑，零 React Native 依赖，有单测）。
  *
- * 从原生 getDominantColor 提取的封面主色出发，在 HSL 空间派生 4 组和谐光球色（主光 / 邻近光 / 互补点缀光 / 氛围底光）：
- * - 深色模式：电影感高饱和深邃流光，与白字歌词保持极高对比度；
- * - 浅色模式：通透柔彩水彩流光，保持浅白画布上的黑字歌词清晰锐利。
+ * P7-c（v1.9.35）改造：**背景底色跟主题，不再跟封面主色**。
+ *
+ * 旧行为：baseBg 固定 `#070911` / `#F2F4F8`，无封面时 hue 固定 222。
+ * 结果是换「随身听（墨绿）」「樱（粉紫）」时，播放页底色仍然是一模一样的深蓝黑，
+ * 用户感知就是「换主题没变化」。
+ *
+ * 新行为：
+ * - baseBg 由调用方传入主题画布色（palette.playerCanvas）；
+ * - 光球色以**主题强调色**为基准色相，封面主色只作为偏移微调（±22° 以内）；
+ * - 没封面时用主题色相，不再回退到固定的 222°。
  */
 
 export interface AuroraPalette {
@@ -16,7 +23,23 @@ export interface AuroraPalette {
   orbOpacityScale: number
 }
 
+export interface AuroraOptions {
+  /** 主题画布底色（palette.playerCanvas） */
+  themeCanvas: string
+  /** 主题强调色（palette.accent） */
+  themeAccent: string
+  /** 封面主色；可空 */
+  dominantColor?: string | null
+  isLight?: boolean
+}
+
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v))
+
+/** 色相差的环形最短距离（0~180） */
+const hueDistance = (a: number, b: number): number => {
+  const diff = Math.abs(a - b) % 360
+  return diff > 180 ? 360 - diff : diff
+}
 
 export const parseHexColor = (hex?: string | null): { r: number, g: number, b: number } | null => {
   if (typeof hex !== 'string') return null
@@ -83,21 +106,57 @@ const hexToRgba = (hex: string, alpha: number) => {
   return `rgba(${rgb.r},${rgb.g},${rgb.b},${alpha})`
 }
 
-export const buildAuroraPalette = (dominantHex?: string | null, isLight = false): AuroraPalette => {
-  const parsed = parseHexColor(dominantHex)
-  // 无封面主色时给一组蓝紫青氛围流光作为默认签名色
-  const hsl = parsed ? rgbToHsl(parsed.r, parsed.g, parsed.b) : { h: 222, s: 0.65, l: 0.45 }
-  const isNeutral = hsl.s < 0.09
-  const baseHue = isNeutral ? 222 : hsl.h
-  const baseSat = isNeutral ? 0.45 : clamp(hsl.s * 1.18, 0.44, 0.88)
+/** 从主题强调色取基准色相；解析失败回退 222 */
+export const resolveThemeHue = (accentHex?: string | null): number => {
+  const parsed = parseHexColor(accentHex)
+  if (!parsed) return 222
+  const hsl = rgbToHsl(parsed.r, parsed.g, parsed.b)
+  return hsl.s < 0.08 ? 222 : hsl.h
+}
+
+/**
+ * 封面主色相对主题色相的偏移，限制在 ±22° 内。
+ *
+ * 为什么限制：如果完全跟封面，粉色主题配青铜封面会变成完全不同的观感，
+ * 「我选了樱却没看到樱」。限幅后主题色相主导，封面只做同色系的轻微温度变化。
+ */
+export const resolveCoverHueOffset = (coverHex: string | null | undefined, themeHue: number): number => {
+  const parsed = parseHexColor(coverHex)
+  if (!parsed) return 0
+  const hsl = rgbToHsl(parsed.r, parsed.g, parsed.b)
+  if (hsl.s < 0.09) return 0
+  let diff = hsl.h - themeHue
+  while (diff > 180) diff -= 360
+  while (diff < -180) diff += 360
+  if (hueDistance(hsl.h, themeHue) > 90) {
+    // 差异过大说明是撞色封面，不做偏移，保持主题本色
+    return 0
+  }
+  return clamp(diff * 0.35, -22, 22)
+}
+
+/**
+ * 构建流光色板。
+ *
+ * @param options 主题画布 / 主题强调色 / 封面主色 / 明暗
+ */
+export const buildAuroraPalette = (options: AuroraOptions): AuroraPalette => {
+  const { themeCanvas, themeAccent, dominantColor, isLight = false } = options
+  const themeHue = resolveThemeHue(themeAccent)
+  const baseHue = themeHue + resolveCoverHueOffset(dominantColor, themeHue)
+  const parsedAccent = parseHexColor(themeAccent)
+  const accentHsl = parsedAccent
+    ? rgbToHsl(parsedAccent.r, parsedAccent.g, parsedAccent.b)
+    : { h: themeHue, s: 0.65, l: 0.45 }
+  const baseSat = clamp(accentHsl.s * 1.1, 0.44, 0.88)
 
   if (isLight) {
     const orb1 = hslToHex(baseHue, clamp(baseSat * 0.82, 0.38, 0.78), 0.72)
-    const orb2 = hslToHex(baseHue + 36, clamp(baseSat * 0.78, 0.35, 0.74), 0.75)
-    const orb3 = hslToHex(baseHue - 42, clamp(baseSat * 0.72, 0.34, 0.72), 0.78)
-    const orb4 = hslToHex(baseHue + 135, clamp(baseSat * 0.56, 0.28, 0.62), 0.80)
+    const orb2 = hslToHex(baseHue + 30, clamp(baseSat * 0.78, 0.35, 0.74), 0.75)
+    const orb3 = hslToHex(baseHue - 36, clamp(baseSat * 0.72, 0.34, 0.72), 0.78)
+    const orb4 = hslToHex(baseHue + 120, clamp(baseSat * 0.56, 0.28, 0.62), 0.80)
     return {
-      baseBg: '#F2F4F8',
+      baseBg: themeCanvas,
       orb1,
       orb2,
       orb3,
@@ -108,11 +167,11 @@ export const buildAuroraPalette = (dominantHex?: string | null, isLight = false)
   }
 
   const orb1 = hslToHex(baseHue, baseSat, 0.52)
-  const orb2 = hslToHex(baseHue + 38, clamp(baseSat * 0.94, 0.42, 0.86), 0.46)
-  const orb3 = hslToHex(baseHue - 44, clamp(baseSat * 0.88, 0.40, 0.84), 0.50)
-  const orb4 = hslToHex(baseHue + 148, clamp(baseSat * 0.72, 0.34, 0.72), 0.36)
+  const orb2 = hslToHex(baseHue + 32, clamp(baseSat * 0.94, 0.42, 0.86), 0.46)
+  const orb3 = hslToHex(baseHue - 38, clamp(baseSat * 0.88, 0.40, 0.84), 0.50)
+  const orb4 = hslToHex(baseHue + 140, clamp(baseSat * 0.72, 0.34, 0.72), 0.36)
   return {
-    baseBg: '#070911',
+    baseBg: themeCanvas,
     orb1,
     orb2,
     orb3,
@@ -121,3 +180,4 @@ export const buildAuroraPalette = (dominantHex?: string | null, isLight = false)
     orbOpacityScale: 1,
   }
 }
+
