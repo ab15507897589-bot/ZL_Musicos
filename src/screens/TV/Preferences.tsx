@@ -163,6 +163,7 @@ function TVPreferences({
   const enabledPlatforms = useMemo(() => resolveTVEnabledPlatforms(enabledPlatformsRaw), [enabledPlatformsRaw])
   const showLyricTranslation = useSettingValue('player.isShowLyricTranslation')
   const showLyricRoma = useSettingValue('player.isShowLyricRoma')
+  const lowPowerMode = useSettingValue('tv.lowPowerMode')
 
   const switchValues: Record<BooleanPreferenceKey, boolean> = useMemo(() => ({
     'tv.showPlayerSource': showPlayerSource,
@@ -173,7 +174,8 @@ function TVPreferences({
     'tv.autoCheckUpdate': autoCheckUpdate,
     'player.isShowLyricTranslation': showLyricTranslation,
     'player.isShowLyricRoma': showLyricRoma,
-  }), [showPlayerSource, backgroundPlay, showTouchBackButton, searchSystemIme, rememberLastSource, autoCheckUpdate, showLyricTranslation, showLyricRoma])
+    'tv.lowPowerMode': lowPowerMode,
+  }), [showPlayerSource, backgroundPlay, showTouchBackButton, searchSystemIme, rememberLastSource, autoCheckUpdate, showLyricTranslation, showLyricRoma, lowPowerMode])
 
   const flatKeys = useMemo(
     () => TV_PREFERENCE_GROUPS.flatMap(group => group.items.map(item => item.key)),
