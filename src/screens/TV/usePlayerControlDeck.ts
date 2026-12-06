@@ -43,6 +43,8 @@ interface DeckOptions {
   onPrev: () => void
   onNext: () => void
   onStepFullscreenLyricSize?: (delta: -1 | 1) => void
+  /** P5：控制栏已显示时按 ↑ 弹「查看歌手 / 查看专辑」浮层 */
+  onOpenTopSheet?: () => void
 }
 
 export const usePlayerControlDeck = ({
@@ -56,10 +58,11 @@ export const usePlayerControlDeck = ({
   onPrev,
   onNext,
   onStepFullscreenLyricSize,
+  onOpenTopSheet,
 }: DeckOptions) => {
   // 回调 ref 化：调用方可传内联函数，deck 的按键订阅不因回调身份变化而重建
-  const callbacksRef = useRef({ onTogglePlay, onPrev, onNext, onStepFullscreenLyricSize })
-  useEffect(() => { callbacksRef.current = { onTogglePlay, onPrev, onNext, onStepFullscreenLyricSize } })
+  const callbacksRef = useRef({ onTogglePlay, onPrev, onNext, onStepFullscreenLyricSize, onOpenTopSheet })
+  useEffect(() => { callbacksRef.current = { onTogglePlay, onPrev, onNext, onStepFullscreenLyricSize, onOpenTopSheet } })
   const isFullscreenLyricAtMaxRef = useRef(isFullscreenLyricAtMax)
   isFullscreenLyricAtMaxRef.current = isFullscreenLyricAtMax
   // ── 控制栏显隐（v1.9.24 老板拍板）：不自动隐藏——呼出后常驻，按返回键收起 ──
@@ -290,7 +293,15 @@ export const usePlayerControlDeck = ({
     fastForward: () => { if (canPlay) callbacksRef.current.onNext() },
     stop: () => { if (canPlay && isPlay) callbacksRef.current.onTogglePlay() },
     down: () => { revealControls(); focusPlayAfterReveal() },
-    up: () => { revealControls(); focusPlayAfterReveal() },
+    // P5：↑ 的语义分两段 —— 控制栏未显示时先呼出；已显示时弹「查看歌手 / 查看专辑」浮层
+    up: () => {
+      if (controlsVisibleRefForGate.current) {
+        callbacksRef.current.onOpenTopSheet?.()
+        return
+      }
+      revealControls()
+      focusPlayAfterReveal()
+    },
     menu: () => { revealControls(); focusPlayAfterReveal() },
   }, componentId, { allowMediaDuringOverlay: true })
 
