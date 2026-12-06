@@ -323,7 +323,7 @@ const TVDialog = ({ visible, title, message, qrCode, buttons, onDismiss, resetKe
               <View style={styles.qrFrame}>
                 {qrImage
                   ? <Image source={{ uri: qrImage }} style={styles.qrImage as ImageStyle} resizeMode="contain" />
-                  : <TVText variant="caption" color="#4B5563">生成中…</TVText>}
+                  : <TVText variant="caption" color={palette.dimText}>生成中…</TVText>}
               </View>
               {qrCode?.title ? (
                 <TVText variant="caption" color={palette.text} style={styles.qrTitle} numberOfLines={1}>
