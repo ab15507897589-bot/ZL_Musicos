@@ -31,8 +31,7 @@ import { addDislikeInfo } from '@/core/dislikeList'
 
 // import { checkMusicFileAvailable } from '@renderer/utils/music'
 
-const createDelayNextTimeout = (delay: number) => {
-  let timeout: number | null
+const createDelayNextTimeout = (delay: number) => {  let timeout: number | null
   const clearDelayNextTimeout = () => {
     // console.log(this.timeout)
     if (timeout) {
@@ -153,6 +152,43 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   })
 }
 
+/**
+ * 把歌词信息一次性提交到 store 并通知歌词插件（P7-a 唯一的回灌入口）。
+ *
+ * 为什么必须是一个函数：旧实现里 store 的 tlrc 与 plugins/lyric 的 translationText
+ * 由两条路径分别更新（player.ts 只 setMusicInfo + lyricUpdated；lyricRetry.ts 还要手动
+ * toggleTranslation 重排），中间出现过「store 有译文、插件还是空」的分裂状态。
+ * 现在 lrc/tlrc/rlrc/lxlyric 一起写、一次 lyricUpdated，插件侧由 setLyric 统一重排。
+ */
+const applyLyricInfo = (lyricInfo: LX.Player.LyricInfo) => {
+  setMusicInfo({
+    lrc: lyricInfo.lyric,
+    tlrc: lyricInfo.tlyric,
+    lxlrc: lyricInfo.lxlyric,
+    rlrc: lyricInfo.rlyric,
+    rawlrc: lyricInfo.rawlrcInfo?.lyric ?? lyricInfo.lyric,
+  })
+  global.app_event.lyricUpdated()
+}
+
+/**
+ * 后台补齐的译文到达后单独回灌。
+ *
+ * 只在「仍是同一首歌 + store 里还没有译文」时写，避免覆盖用户刚拿到的原文/译文。
+ */
+const applyResolvedTranslation = (
+  musicInfo: LX.Player.PlayMusic,
+  bundle: { tlyric: string, rlyric?: string | null },
+) => {
+  if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
+  if (playerState.musicInfo.tlrc) return
+  setMusicInfo({
+    tlrc: bundle.tlyric,
+    ...(bundle.rlyric ? { rlrc: bundle.rlyric } : {}),
+  })
+  global.app_event.lyricUpdated()
+}
+
 // 恢复上次播放的状态
 const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
   const musicInfo = playerState.playMusicInfo.musicInfo
@@ -178,24 +214,11 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
 
   void getLyricInfo({
     musicInfo,
-    // v1.9.34：兜底译文在总超时后才拿到时回灌界面。
-    // 否则玩家会永远停在「只有原文」——原实现只把结果塞进内存缓存，不通知 store。
-    onTranslationResolved: (tlyric: string) => {
-      if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
-      if (playerState.musicInfo.tlrc) return
-      setMusicInfo({ tlrc: tlyric })
-      global.app_event.lyricUpdated()
-    },
+    // P7-a：原文立刻返回，译文后台补齐后走这条唯一回灌通道
+    onTranslationResolved: bundle => { applyResolvedTranslation(musicInfo, bundle) },
   }).then((lyricInfo) => {
     if (musicInfo.id != playMusicInfo.musicInfo?.id) return
-    setMusicInfo({
-      lrc: lyricInfo.lyric,
-      tlrc: lyricInfo.tlyric,
-      lxlrc: lyricInfo.lxlyric,
-      rlrc: lyricInfo.rlyric,
-      rawlrc: lyricInfo.rawlrcInfo.lyric,
-    })
-    global.app_event.lyricUpdated()
+    applyLyricInfo(lyricInfo)
   }).catch((err) => {
     console.log(err)
     if (musicInfo.id != playMusicInfo.musicInfo?.id) return
@@ -220,22 +243,10 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) =>
 
   void getLyricInfo({
     musicInfo,
-    onTranslationResolved: (tlyric: string) => {
-      if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
-      if (playerState.musicInfo.tlrc) return
-      setMusicInfo({ tlrc: tlyric })
-      global.app_event.lyricUpdated()
-    },
+    onTranslationResolved: bundle => { applyResolvedTranslation(musicInfo, bundle) },
   }).then((lyricInfo) => {
     if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
-    setMusicInfo({
-      lrc: lyricInfo.lyric,
-      tlrc: lyricInfo.tlyric,
-      lxlrc: lyricInfo.lxlyric,
-      rlrc: lyricInfo.rlyric,
-      rawlrc: lyricInfo.rawlrcInfo.lyric,
-    })
-    global.app_event.lyricUpdated()
+    applyLyricInfo(lyricInfo)
   }).catch((err) => {
     console.log(err)
     if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
