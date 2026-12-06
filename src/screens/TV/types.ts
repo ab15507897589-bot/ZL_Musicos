@@ -20,6 +20,11 @@ export type TVDetailPayload =
     title: string
     subtitle?: string
     songlist: ListInfoItem
+    /**
+     * 入口来源（P6 历史歌单埋点判据）：只有「推荐」或「搜索」点进来的歌单，
+     * 且真的播放过，才记进历史歌单。不传（音乐馆/我的歌单等其他入口）不记录。
+     */
+    from?: 'home' | 'search'
   }
   | {
     type: 'album'
