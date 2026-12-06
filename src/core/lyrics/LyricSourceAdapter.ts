@@ -27,8 +27,13 @@ const WY_HEADERS = {
   Referer: 'https://music.163.com/',
 }
 
-/** 单首歌取词的超时（ms） */
-export const LYRIC_FETCH_TIMEOUT_MS = 4000
+/**
+ * 单首歌取词的超时（ms）。
+ *
+ * P7-d：4000 → 2500。切歌时旧任务必须尽快放弃，否则多个 4 秒请求叠加会
+ * 占满连接池，把下一首的「取播放地址」挤到后面（用户感知：等几秒才出声）。
+ */
+export const LYRIC_FETCH_TIMEOUT_MS = 2500
 
 /** 网易云直连取词；失败返回 null，由调用方回退 SDK */
 const fetchWYDirect = async(songmid: string): Promise<LyricBundle | null> => {
@@ -98,11 +103,8 @@ export const fetchCandidateLyric = async(rawCandidate: any): Promise<LyricBundle
   const viaSdk = await fetchViaSdk(rawCandidate)
   if (viaSdk) return viaSdk
 
-  // 网易云直连失败且 SDK 也失败时，再试一次直连（部分歌曲 SDK 侧字段缺失）
-  if (source === 'wy') {
-    const songmid = String(rawCandidate?.songmid ?? rawCandidate?.meta?.songId ?? '')
-    if (songmid) return fetchWYDirect(songmid)
-  }
+  // P7-d：删掉「直连再试一次」——原本失败会再跑一次同样超时的请求，
+  // 相当于把单首歌的最坏耗时翻倍，这在切歌时直接表现为卡顿。
   return null
 }
 
