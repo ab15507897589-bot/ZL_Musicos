@@ -101,6 +101,41 @@ export interface TVPalette {
   tabActiveBorder: string
   posterTitle: string
   posterTitleFocused: string
+  /* ── 播放页专属槽（P7-c / v1.9.35）──────────────────────────────────────
+   * 这些槽以前全靠 Player.tsx / TVVinylRecord.tsx / TVRoundControl.tsx 里
+   * 的硬编码色值，导致换主题时播放页几乎不变（用户反馈「实际改动的东西特别少」）。
+   * 集中到这里后，五套主题各自决定播放页观感。
+   */
+  /** 播放页最底层画布（封面氛围透出之前的底色） */
+  playerCanvas: string
+  /** 封面模糊图上的压暗遮罩 */
+  playerScrim: string
+  /** 封面模糊图之上的第二层色调洗染 */
+  playerWash: string
+  /** 黑胶盘面底色 */
+  vinylBase: string
+  /** 黑胶盘面径向渐变中段（inner → outer 三层） */
+  vinylBody: [string, string, string]
+  /** 黑胶内外描边 */
+  vinylRim: string
+  /** 黑胶外圈光晕 */
+  vinylGlow: string
+  /** 封面光晕（封面背后的柔光） */
+  coverGlow: string
+  /** 封面外框描边 */
+  coverFrame: string
+  /** 控制栏按钮常规底色 / 边框 */
+  controlBg: string
+  controlBorder: string
+  /** 控制栏主按钮（播放键）底色 / 边框 */
+  controlPrimaryBg: string
+  controlPrimaryBorder: string
+  /** 控制栏按钮图标色（未聚焦 / 深色主题下） */
+  controlIcon: string
+  /** 歌词当前行 / 非当前行 / 译文 */
+  lyricActiveColor: string
+  lyricIdleColor: string
+  lyricTranslationColor: string
 }
 
 export const TV_DARK_PALETTE: TVPalette = {
@@ -160,6 +195,24 @@ export const TV_DARK_PALETTE: TVPalette = {
   tabActiveBorder: 'rgba(255,255,255,0.24)',
   posterTitle: 'rgba(245,247,250,0.90)',
   posterTitleFocused: '#FFFFFF',
+  // 播放页（极光默认配色）
+  playerCanvas: '#070911',
+  playerScrim: 'rgba(5,6,10,0.72)',
+  playerWash: 'rgba(3,4,8,0.28)',
+  vinylBase: '#0E2818',
+  vinylBody: ['#0A1F12', '#112F1C', '#1B4528'],
+  vinylRim: '#4ADE80',
+  vinylGlow: '#4ADE80',
+  coverGlow: 'rgba(255,255,255,0.055)',
+  coverFrame: 'rgba(255,255,255,0.16)',
+  controlBg: 'rgba(255,255,255,0.10)',
+  controlBorder: 'rgba(255,255,255,0.16)',
+  controlPrimaryBg: 'rgba(247,249,252,0.90)',
+  controlPrimaryBorder: 'rgba(255,255,255,0.94)',
+  controlIcon: '#F5F7FA',
+  lyricActiveColor: '#FFFFFF',
+  lyricIdleColor: 'rgba(247,248,251,0.38)',
+  lyricTranslationColor: '#8CC5FF',
 }
 
 export const TV_LIGHT_PALETTE: TVPalette = {
@@ -221,6 +274,24 @@ export const TV_LIGHT_PALETTE: TVPalette = {
   tabActiveBorder: 'rgba(0,122,255,0.32)',
   posterTitle: '#141824',
   posterTitleFocused: '#0062D6',
+  // 播放页（浅色）
+  playerCanvas: '#F2F4F8',
+  playerScrim: 'rgba(244,246,251,0.56)',
+  playerWash: 'rgba(246,248,252,0.24)',
+  vinylBase: '#E7EAF0',
+  vinylBody: ['#DCDFE6', '#E9ECF2', '#F5F7FA'],
+  vinylRim: '#9AA6B8',
+  vinylGlow: 'rgba(0,122,255,0.30)',
+  coverGlow: 'rgba(15,23,42,0.06)',
+  coverFrame: 'rgba(15,23,42,0.10)',
+  controlBg: 'rgba(255,255,255,0.82)',
+  controlBorder: 'rgba(15,23,42,0.10)',
+  controlPrimaryBg: '#007AFF',
+  controlPrimaryBorder: '#007AFF',
+  controlIcon: '#141824',
+  lyricActiveColor: '#111827',
+  lyricIdleColor: 'rgba(17,24,39,0.42)',
+  lyricTranslationColor: '#0062D6',
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -359,15 +430,36 @@ export const relativeLuminance = (hex: string): number => {
 export const pickReadableTextColor = (bgHex: string): 'light' | 'dark' =>
   relativeLuminance(bgHex) > 0.45 ? 'dark' : 'light'
 
-/** 深色模式下 `focusBg` 统一用珍珠白（与现有设计规范一致），文字用深墨黑 */
-const PEAK_SURFACE_LIGHT = '#F7F9FC'
-const PEAK_SURFACE_DARK_TEXT = '#0B101B'
-const PEAK_SURFACE_DARK_SUBTEXT = '#475569'
+/**
+ * 深色模式焦点表面（v1.9.35 / P7-c 改造）。
+ *
+ * 旧实现五套主题统一 '#F7F9FC' 珍珠白 —— 于是「焦点按钮」这个屏幕上最显眼、
+ * 用户视线最容易被抓住的元素，在任何主题下都长得一样，这是「换主题看不出」的主因。
+ *
+ * 新实现：用**主题强调色大幅提亮**作为焦点表面（仍保持高对比，文字用深墨色），
+ * 这样随身听主题的焦点按钮是亮绿、樱是亮粉、深海是亮青。
+ *
+ * 亮度下限用 relativeLuminance 保证：提亮后若还不够亮（深色 accent 如琥珀金），
+ * 继续往白推，直到超过阈值，确保深墨文字始终可读。
+ */
+const buildPeakSurface = (accent: string): string => {
+  // 先提亮 78%：深色 accent 会得到明显的主题色倾向，浅色 accent 接近白但带色调
+  let surface = shadeColor(accent, 0.78)
+  // 保证足够亮（深墨文字可读）：亮度不足就继续往白推
+  let guard = 0
+  while (relativeLuminance(surface) < 0.72 && guard < 8) {
+    surface = shadeColor(surface, 0.16)
+    guard++
+  }
+  return surface
+}
 
 /** 由种子构建深色色板：保持 55 个语义槽的名字不变，只替换色值 */
 export const buildTVDarkPalette = (seed: TVThemeSeed): TVPalette => {
   const accent = seed.accent
   const dimmerAccent = shadeColor(accent, 0.28)
+  // P7-c：焦点表面跟随主题强调色（提亮到可读），不再五套统一珍珠白
+  const peakSurface = buildPeakSurface(accent)
   return {
     isLight: false,
     bgDeep: seed.bgDeep,
@@ -396,23 +488,23 @@ export const buildTVDarkPalette = (seed: TVThemeSeed): TVPalette => {
     warnText: '#FFE4A8',
     warnBg: 'rgba(245,196,81,0.16)',
     warnBorder: 'rgba(245,196,81,0.42)',
-    focusBg: PEAK_SURFACE_LIGHT,
-    focusText: PEAK_SURFACE_DARK_TEXT,
-    focusSubtext: PEAK_SURFACE_DARK_SUBTEXT,
+    focusBg: peakSurface,
+    focusText: '#0B101B',
+    focusSubtext: '#475569',
     focusAccent: shadeColor(accent, -0.35),
     focusBorder: '#FFFFFF',
     focusRing: '#FFFFFF',
-    focusSurfaceBg: PEAK_SURFACE_LIGHT,
-    focusSurfaceBorder: '#FFFFFF',
-    focusSurfaceText: PEAK_SURFACE_DARK_TEXT,
-    focusSurfaceSubtext: PEAK_SURFACE_DARK_SUBTEXT,
+    focusSurfaceBg: peakSurface,
+    focusSurfaceBorder: peakSurface,
+    focusSurfaceText: '#0B101B',
+    focusSurfaceSubtext: '#475569',
     focusSurfaceAccent: shadeColor(accent, -0.35),
     focusSurfacePillBg: 'rgba(11,16,27,0.10)',
     focusSurfacePillBorder: 'rgba(11,16,27,0.16)',
-    focusSurfacePillText: PEAK_SURFACE_DARK_TEXT,
+    focusSurfacePillText: '#0B101B',
     focusDangerBg: '#FF4D4F',
     focusWarnBg: '#F5C451',
-    focusWarnText: PEAK_SURFACE_DARK_TEXT,
+    focusWarnText: '#0B101B',
     modalBackdrop: rgbaOf(seed.bgDeep, 0.92),
     modalCardBg: shadeColor(seed.bgDeep, 0.08),
     inputBg: 'rgba(255,255,255,0.085)',
@@ -425,6 +517,28 @@ export const buildTVDarkPalette = (seed: TVThemeSeed): TVPalette => {
     tabActiveBorder: 'rgba(255,255,255,0.24)',
     posterTitle: rgbaOf(seed.text, 0.90),
     posterTitleFocused: '#FFFFFF',
+    // 播放页：画布跟主题底色，黑胶跟主题强调色（P7-c 关键——旧版黑胶固定绿色）
+    playerCanvas: seed.bgDeep,
+    playerScrim: rgbaOf(shadeColor(seed.bgDeep, -0.35), 0.72),
+    playerWash: rgbaOf(shadeColor(seed.bgDeep, -0.45), 0.28),
+    vinylBase: shadeColor(seed.bgDeep, 0.10),
+    vinylBody: [
+      shadeColor(seed.bgDeep, 0.05),
+      shadeColor(seed.bgDeep, 0.14),
+      shadeColor(seed.bgDeep, 0.24)
+    ],
+    vinylRim: accent,
+    vinylGlow: accent,
+    coverGlow: rgbaOf(accent, 0.10),
+    coverFrame: rgbaOf(seed.text, 0.16),
+    controlBg: rgbaOf(seed.text, 0.10),
+    controlBorder: rgbaOf(seed.text, 0.16),
+    controlPrimaryBg: peakSurface,
+    controlPrimaryBorder: rgbaOf(peakSurface, 0.94),
+    controlIcon: seed.text,
+    lyricActiveColor: '#FFFFFF',
+    lyricIdleColor: rgbaOf(seed.text, 0.38),
+    lyricTranslationColor: dimmerAccent,
   }
 }
 
@@ -491,6 +605,28 @@ export const buildTVLightPalette = (seed: TVThemeSeed): TVPalette => {
     tabActiveBorder: rgbaOf(accent, 0.32),
     posterTitle: '#141824',
     posterTitleFocused: accentDeep,
+    // 播放页（浅色）：画布固定瓷白，黑胶与光晕跟强调色
+    playerCanvas: '#F2F4F8',
+    playerScrim: 'rgba(244,246,251,0.56)',
+    playerWash: 'rgba(246,248,252,0.24)',
+    vinylBase: shadeColor(accent, 0.72),
+    vinylBody: [
+      shadeColor(accent, 0.82),
+      shadeColor(accent, 0.72),
+      shadeColor(accent, 0.60)
+    ],
+    vinylRim: accentDeep,
+    vinylGlow: rgbaOf(accent, 0.30),
+    coverGlow: 'rgba(15,23,42,0.06)',
+    coverFrame: 'rgba(15,23,42,0.10)',
+    controlBg: 'rgba(255,255,255,0.82)',
+    controlBorder: 'rgba(15,23,42,0.10)',
+    controlPrimaryBg: accent,
+    controlPrimaryBorder: accent,
+    controlIcon: '#141824',
+    lyricActiveColor: '#111827',
+    lyricIdleColor: 'rgba(17,24,39,0.42)',
+    lyricTranslationColor: accentDeep,
   }
 }
 
