@@ -24,6 +24,10 @@ import './tvPlayerCoda.test'
 import './tvSonglistImport.test'
 import './tvTabShellLogic.test'
 import './tvSearchSonglist.test'
+import './tvSonglistHistory.test'
+import './songlistGridFocus.test'
+import './playerQuality.test'
+import './p6Regression.test'
 
 void run()
 
