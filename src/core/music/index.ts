@@ -70,8 +70,8 @@ export const getLyricInfo = async({
   musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   isRefresh?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
-  /** 兜底译文异步到达时回灌界面（v1.9.34；仅在线音源会用到） */
-  onTranslationResolved?: (tlyric: string) => void
+  /** 后台补齐译文到达时回灌（仅在线音源；P7-a 唯一回灌通道） */
+  onTranslationResolved?: (bundle: { tlyric: string, rlyric?: string | null }) => void
 }): Promise<LX.Player.LyricInfo> => {
   if ('progress' in musicInfo) {
     return getDownloadLyricInfo({ musicInfo, isRefresh, onToggleSource })
