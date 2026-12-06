@@ -86,8 +86,8 @@ export const getLyricInfo = async({ musicInfo, isRefresh, allowToggleSource = tr
   isRefresh: boolean
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
-  /** 兜底译文异步到达时回灌界面（v1.9.34，见 core/lyricTranslation.ts 注释） */
-  onTranslationResolved?: (tlyric: string) => void
+  /** 后台补齐的译文到达时回灌（P7-a：唯一回灌通道，见 core/music/utils.ts 注释） */
+  onTranslationResolved?: (bundle: { tlyric: string, rlyric?: string | null }) => void
 }): Promise<LX.Player.LyricInfo> => {
   if (!isRefresh) {
     const lyricInfo = await getCachedLyricInfo(musicInfo)
