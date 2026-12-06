@@ -430,6 +430,60 @@ export const relativeLuminance = (hex: string): number => {
 export const pickReadableTextColor = (bgHex: string): 'light' | 'dark' =>
   relativeLuminance(bgHex) > 0.45 ? 'dark' : 'light'
 
+/** HSL（度, 0~1, 0~1）→ #RRGGBB；浅色主题按主题色相生成带色调的底色/文字 */
+export const hslToHexColor = (hDeg: number, sRatio: number, lRatio: number): string => {
+  const h = (((hDeg % 360) + 360) % 360) / 360
+  const s = clamp(sRatio, 0, 1)
+  const l = clamp(lRatio, 0, 1)
+  let r: number
+  let g: number
+  let b: number
+  if (s === 0) {
+    r = l; g = l; b = l
+  } else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s
+    const p2 = 2 * l - q
+    const hue = (t1: number) => {
+      let tt = t1
+      if (tt < 0) tt += 1
+      if (tt > 1) tt -= 1
+      if (tt < 1 / 6) return p2 + (q - p2) * 6 * tt
+      if (tt < 1 / 2) return q
+      if (tt < 2 / 3) return p2 + (q - p2) * (2 / 3 - tt) * 6
+      return p2
+    }
+    r = hue(h + 1 / 3)
+    g = hue(h)
+    b = hue(h - 1 / 3)
+  }
+  return rgbToHex(r * 255, g * 255, b * 255)
+}
+
+/** #RRGGBB → HSL（度, 0~1, 0~1） */
+export const hexToHslColor = (hex: string): { h: number, s: number, l: number } => {
+  const { r, g, b } = hexToRgb(hex)
+  const rn = r / 255
+  const gn = g / 255
+  const bn = b / 255
+  const max = Math.max(rn, gn, bn)
+  const min = Math.min(rn, gn, bn)
+  const l = (max + min) / 2
+  if (max === min) return { h: 0, s: 0, l }
+  const d = max - min
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+  let h = 0
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0)
+  else if (max === gn) h = (bn - rn) / d + 2
+  else h = (rn - gn) / d + 4
+  return { h: (h * 60) % 360, s, l }
+}
+
+/** 取主题强调色的色相（派生浅色底/文字）；低饱和回退 222（默认极光的蓝） */
+export const resolveSeedHue = (accentHex: string): number => {
+  const hsl = hexToHslColor(accentHex)
+  return hsl.s < 0.08 ? 222 : hsl.h
+}
+
 /**
  * 深色模式焦点表面（v1.9.35 / P7-c 改造）。
  *
@@ -442,24 +496,57 @@ export const pickReadableTextColor = (bgHex: string): 'light' | 'dark' =>
  * 亮度下限用 relativeLuminance 保证：提亮后若还不够亮（深色 accent 如琥珀金），
  * 继续往白推，直到超过阈值，确保深墨文字始终可读。
  */
-const buildPeakSurface = (accent: string): string => {
-  // 先提亮 78%：深色 accent 会得到明显的主题色倾向，浅色 accent 接近白但带色调
-  let surface = shadeColor(accent, 0.78)
-  // 保证足够亮（深墨文字可读）：亮度不足就继续往白推
+const buildPeakSurface = (accent: string): { surface: string, text: string } => {
+  // P7-d 修复：上一版无脑提亮 78% + 强制亮度 ≥0.72，
+  // 把 #4ADE80（薄荷绿）冲成 #E4FAE9（近白）、#FF7EB6（粉）冲成近白粉，
+  // 用户看到的就是「绿色和粉色很浅，很不明显」。
+  //
+  // 现在按 accent 本身的亮度分流：
+  // - 已经很亮（琥珀金、浅天蓝）：压暗到能承载白字，保留色相
+  // - 中等亮度（薄荷绿、粉、青）：**保持本色**，用深墨字（这才是用户想看到的绿/粉）
+  // - 很暗：提亮到中等亮度，用深墨字
+  const lum = relativeLuminance(accent)
+  const DARK_TEXT = '#0B101B'
+  const LIGHT_TEXT = '#FFFFFF'
+
+  if (lum > 0.6) {
+    // 高亮 accent：压暗到 0.45~0.55 亮度，配白字（否则深字糊在一起）
+    let surface = accent
+    let guard = 0
+    while (relativeLuminance(surface) > 0.55 && guard < 10) {
+      surface = shadeColor(surface, -0.12)
+      guard++
+    }
+    return { surface, text: LIGHT_TEXT }
+  }
+
+  if (lum > 0.28) {
+    // 中等亮度：**直接用 accent**，深墨字。绿就是绿、粉就是粉
+    return { surface: accent, text: DARK_TEXT }
+  }
+
+  // 偏暗：提亮到 ~0.45，仍配白字
+  let surface = shadeColor(accent, 0.45)
   let guard = 0
-  while (relativeLuminance(surface) < 0.72 && guard < 8) {
-    surface = shadeColor(surface, 0.16)
+  while (relativeLuminance(surface) < 0.42 && guard < 10) {
+    surface = shadeColor(surface, 0.12)
     guard++
   }
-  return surface
+  return { surface, text: LIGHT_TEXT }
 }
+
+/** 兼容旧调用：只要表面色 */
+const peakSurfaceOf = (accent: string): string => buildPeakSurface(accent).surface
+
 
 /** 由种子构建深色色板：保持 55 个语义槽的名字不变，只替换色值 */
 export const buildTVDarkPalette = (seed: TVThemeSeed): TVPalette => {
   const accent = seed.accent
   const dimmerAccent = shadeColor(accent, 0.28)
-  // P7-c：焦点表面跟随主题强调色（提亮到可读），不再五套统一珍珠白
-  const peakSurface = buildPeakSurface(accent)
+  // P7-d：焦点表面跟随主题强调色；绿/粉保持本色（不再冲成近白）
+  const peak = buildPeakSurface(accent)
+  const peakSurface = peak.surface
+  const peakText = peak.text
   return {
     isLight: false,
     bgDeep: seed.bgDeep,
@@ -489,14 +576,14 @@ export const buildTVDarkPalette = (seed: TVThemeSeed): TVPalette => {
     warnBg: 'rgba(245,196,81,0.16)',
     warnBorder: 'rgba(245,196,81,0.42)',
     focusBg: peakSurface,
-    focusText: '#0B101B',
-    focusSubtext: '#475569',
+    focusText: peakText,
+    focusSubtext: peakText === '#FFFFFF' ? 'rgba(255,255,255,0.86)' : '#475569',
     focusAccent: shadeColor(accent, -0.35),
     focusBorder: '#FFFFFF',
     focusRing: '#FFFFFF',
     focusSurfaceBg: peakSurface,
     focusSurfaceBorder: peakSurface,
-    focusSurfaceText: '#0B101B',
+    focusSurfaceText: peakText,
     focusSurfaceSubtext: '#475569',
     focusSurfaceAccent: shadeColor(accent, -0.35),
     focusSurfacePillBg: 'rgba(11,16,27,0.10)',
@@ -504,7 +591,7 @@ export const buildTVDarkPalette = (seed: TVThemeSeed): TVPalette => {
     focusSurfacePillText: '#0B101B',
     focusDangerBg: '#FF4D4F',
     focusWarnBg: '#F5C451',
-    focusWarnText: '#0B101B',
+    focusWarnText: peakText,
     modalBackdrop: rgbaOf(seed.bgDeep, 0.92),
     modalCardBg: shadeColor(seed.bgDeep, 0.08),
     inputBg: 'rgba(255,255,255,0.085)',
@@ -542,30 +629,55 @@ export const buildTVDarkPalette = (seed: TVThemeSeed): TVPalette => {
   }
 }
 
-/** 由种子构建浅色色板：底色偏亮、强调色自动加深保证在白底上可读 */
+/**
+ * 由种子构建浅色色板。
+ *
+ * P7-d 关键修复：上一版 bgDeep / text / subtext / dimText 以及面板、卡片底色
+ * **全是常量**，只有 accent 系列随主题变 → 浅色模式下用户只看到「部分小字变色」。
+ *
+ * 现在画布、面板、卡片、正文全部由**主题色相**派生：
+ * - 画布 = 极浅的同色系（饱和度很低，避免刺眼）
+ * - 面板/卡片 = 更接近白但仍带一丝色调
+ * - 正文 = 带色调的深色（不是死黑）
+ * 于是极光是淡蓝白、随身听是淡绿白、樱是淡粉白、深海是淡青白、琥珀是淡米白。
+ */
 export const buildTVLightPalette = (seed: TVThemeSeed): TVPalette => {
   // 浅色模式下强调色必须足够深，否则白底上几乎看不见
   const accent = relativeLuminance(seed.accent) > 0.42 ? shadeColor(seed.accent, -0.42) : seed.accent
   const accentDeep = shadeColor(accent, -0.22)
   const focusText = pickReadableTextColor(accent) === 'dark' ? '#0B101B' : '#FFFFFF'
+
+  // 主题色相：所有中性色都从它派生
+  const hue = resolveSeedHue(seed.accent)
+  // 画布：极浅同色系（L 0.955~0.965，S 0.10~0.16）
+  const canvas = hslToHexColor(hue, 0.14, 0.962)
+  const canvasDeep = hslToHexColor(hue, 0.13, 0.945)
+  // 文字：带色调的深色
+  // 面板/卡片：比画布更接近白，但仍带一丝主题色调。
+  // 注意 L 取 0.975 而不是 0.995 —— 后者四舍五入后所有主题都变成 #FEFFFF，
+  // 差异被浮点舍入吃掉（P7-d 第一版就是这个错）。
+  const panelWhite = hslToHexColor(hue, 0.16, 0.975)
+  const inkStrong = hslToHexColor(hue, 0.18, 0.13)
+  const inkBody = hslToHexColor(hue, 0.12, 0.36)
+  const inkMuted = hslToHexColor(hue, 0.09, 0.52)
   return {
     isLight: true,
-    bgDeep: '#F2F4F8',
-    text: '#141824',
-    subtext: '#4B5568',
-    dimText: '#717C90',
+    bgDeep: canvas,
+    text: inkStrong,
+    subtext: inkBody,
+    dimText: inkMuted,
     accent,
     accentText: accentDeep,
     accentBg: rgbaOf(accent, 0.10),
     accentBorder: rgbaOf(accent, 0.30),
-    glass: 'rgba(255,255,255,0.68)',
+    glass: rgbaOf(panelWhite, 0.68),
     glassAccent: rgbaOf(accent, 0.10),
     glassAccentBorder: rgbaOf(accent, 0.22),
-    panelBg: 'rgba(255,255,255,0.64)',
-    cardBg: 'rgba(255,255,255,0.74)',
-    rowBg: 'rgba(255,255,255,0.70)',
-    subtleBg: 'rgba(255,255,255,0.52)',
-    pillBg: 'rgba(255,255,255,0.82)',
+    panelBg: rgbaOf(panelWhite, 0.64),
+    cardBg: rgbaOf(panelWhite, 0.74),
+    rowBg: rgbaOf(panelWhite, 0.70),
+    subtleBg: rgbaOf(panelWhite, 0.52),
+    pillBg: rgbaOf(panelWhite, 0.82),
     pillActiveBg: rgbaOf(accent, 0.13),
     pillActiveBorder: rgbaOf(accent, 0.38),
     border: 'rgba(15,23,42,0.09)',
@@ -594,8 +706,8 @@ export const buildTVLightPalette = (seed: TVThemeSeed): TVPalette => {
     focusWarnBg: '#F59E0B',
     focusWarnText: '#0B101B',
     modalBackdrop: 'rgba(15,23,42,0.38)',
-    modalCardBg: 'rgba(255,255,255,0.97)',
-    inputBg: 'rgba(255,255,255,0.86)',
+    modalCardBg: rgbaOf(panelWhite, 0.97),
+    inputBg: rgbaOf(panelWhite, 0.86),
     trackOff: 'rgba(15,23,42,0.16)',
     trackOffFocused: 'rgba(15,23,42,0.22)',
     thumbOff: '#FFFFFF',
@@ -606,9 +718,9 @@ export const buildTVLightPalette = (seed: TVThemeSeed): TVPalette => {
     posterTitle: '#141824',
     posterTitleFocused: accentDeep,
     // 播放页（浅色）：画布固定瓷白，黑胶与光晕跟强调色
-    playerCanvas: '#F2F4F8',
-    playerScrim: 'rgba(244,246,251,0.56)',
-    playerWash: 'rgba(246,248,252,0.24)',
+    playerCanvas: canvas,
+    playerScrim: rgbaOf(canvas, 0.56),
+    playerWash: rgbaOf(panelWhite, 0.24),
     vinylBase: shadeColor(accent, 0.72),
     vinylBody: [
       shadeColor(accent, 0.82),
