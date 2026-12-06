@@ -334,11 +334,14 @@ const handleToggleStop = async() => {
 
 const randomNextMusicInfo = {
   info: null as LX.Player.PlayMusicInfo | null,
+  /** P7-e：预取结果所属的列表 id。随机模式下列表已变则预取作废 */
+  listId: null as string | null,
   // index: -1,
 }
 export const resetRandomNextMusicInfo = () => {
   if (randomNextMusicInfo.info) {
     randomNextMusicInfo.info = null
+    randomNextMusicInfo.listId = null
     // randomNextMusicInfo.index = -1
   }
 }
@@ -361,7 +364,9 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
   const currentList = getList(currentListId)
 
   const playedList = playerState.playedList
-  if (playedList.length) { // 移除已播放列表内不存在原列表的歌曲
+  // P7-e：随机模式不吃「按播放历史顺序回放」这条分支（否则预取永远是老歌）
+  const isRandomModeForPrefetch = settingState.setting['player.togglePlayMethod'] === 'random'
+  if (playedList.length && !isRandomModeForPrefetch) { // 移除已播放列表内不存在原列表的歌曲
     let currentId: string
     if (playMusicInfo.isTempPlay) {
       const musicInfo = currentList[playInfo.playerPlayIndex]
@@ -402,9 +407,37 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
     case 'listLoop':
       nextIndex = playerIndex === filteredList.length - 1 ? 0 : playerIndex + 1
       break
-    case 'random':
+    case 'random': {
+      // P7-e 诊断：随机池过小时说明「已播放标记」把池子吃掉了。
+      // 重开一轮，避免在剩下几首里反复随机（用户感知：只在已加载的老歌里跳）。
+      if (filteredList.length <= 2 && currentList.length > filteredList.length + 2) {
+        console.log(`[random] 随机池过小(${filteredList.length}/${currentList.length})，重开一轮`)
+        clearPlayedList()
+        const refiltered = await filterList({
+          listId: currentListId,
+          list: currentList,
+          playedList: [],
+          playerMusicInfo: currentList[playInfo.playerPlayIndex],
+          isNext: true,
+        })
+        if (refiltered.filteredList.length > 1) {
+          const currentId = playMusicInfo.musicInfo?.id
+          const pool = refiltered.filteredList.filter(m => m.id !== currentId)
+          const usable = pool.length ? pool : refiltered.filteredList
+          const chosen = usable[getRandom(0, usable.length)]
+          const nextPlayMusicInfo = {
+            musicInfo: chosen,
+            listId: currentListId,
+            isTempPlay: false,
+          }
+          randomNextMusicInfo.info = nextPlayMusicInfo
+          randomNextMusicInfo.listId = currentListId
+          return nextPlayMusicInfo
+        }
+      }
       nextIndex = getRandom(0, filteredList.length)
       break
+    }
     case 'list':
       nextIndex = playerIndex === filteredList.length - 1 ? -1 : playerIndex + 1
       break
@@ -423,6 +456,8 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
 
   if (togglePlayMethod == 'random') {
     randomNextMusicInfo.info = nextPlayMusicInfo
+    // P7-e：记录预取所属列表，切歌单后预取作废
+    randomNextMusicInfo.listId = currentListId
     // randomNextMusicInfo.index = nextIndex
   }
   return nextPlayMusicInfo
@@ -459,7 +494,21 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
 
   const playedList = playerState.playedList
 
-  if (playedList.length) { // 移除已播放列表内不存在原列表的歌曲
+  /**
+   * P7-e 关键修复：随机模式下**不能**走「按播放历史顺序回放」这条分支。
+   *
+   * 旧逻辑：不管什么播放模式，只要 playedList 里有「当前歌之后的记录」，
+   * 就直接 `handlePlayNext(playedList[index])` 顺序回放。
+   *
+   * 后果（用户反馈「快速连切，只在已加载过的歌单里播放，虽然歌单里还有很多没播放的歌曲」）：
+   * 快速连切时每次 playNext 都会命中这条分支，把之前播过的歌按历史顺序又放一遍，
+   * 永远走不到下面 `getRandom(0, filteredList.length)` 的随机取歌。
+   *
+   * 现在：只有「非随机模式」才允许顺序回放历史；随机模式一律走随机池。
+   */
+  const isRandomMode = settingState.setting['player.togglePlayMethod'] === 'random'
+
+  if (playedList.length && !isRandomMode) { // 移除已播放列表内不存在原列表的歌曲
     let currentId: string
     if (playMusicInfo.isTempPlay) {
       const musicInfo = currentList[playInfo.playerPlayIndex]
@@ -485,8 +534,14 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
     }
   }
   if (randomNextMusicInfo.info) {
-    await handlePlayNext(randomNextMusicInfo.info)
-    return
+    // 预取结果来自旧歌单/已切换模式时不可信，随机模式下重新计算
+    if (isRandomMode && randomNextMusicInfo.listId !== currentListId) {
+      randomNextMusicInfo.info = null
+      randomNextMusicInfo.listId = null
+    } else {
+      await handlePlayNext(randomNextMusicInfo.info)
+      return
+    }
   }
   // const isCheckFile = findNum > 2 // 针对下载列表，如果超过两次都碰到无效歌曲，则过滤整个列表内的无效歌曲
   let { filteredList, playerIndex } = await filterList({ // 过滤已播放歌曲
