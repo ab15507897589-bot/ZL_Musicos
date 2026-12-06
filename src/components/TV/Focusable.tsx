@@ -169,7 +169,7 @@ const styles: Record<string, ViewStyle> = {
   // 纯白高光描边 + 明亮表面提亮，10 英尺外一眼锁定当前焦点
   focused: {
     borderColor: tvColors.focusRing,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: 'transparent',
   },
 }
 
