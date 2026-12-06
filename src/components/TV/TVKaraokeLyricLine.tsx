@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Animated, Easing, Text, View, type LayoutChangeEvent, type TextStyle, type ViewStyle } from 'react-native'
 import { getPosition } from '@/plugins/player'
 import { computeWordProgress, type LyricWordToken } from '@/screens/TV/playerWordLyrics'
+import { useTVTheme } from '@/theme/tvTheme'
 
 interface Props {
   lineKey: string
@@ -40,6 +41,7 @@ const TVKaraokeLyricLine = ({
   centered = false,
   glowColor,
 }: Props) => {
+  const palette = useTVTheme()
   const rate = playbackRate > 0 ? playbackRate : 1
   const initialPlayMs = Math.max(0, nowPlayTimeSec * 1000)
   const [elapsedMs, setElapsedMs] = useState(() => initialPlayMs - lineStartMs)
@@ -160,11 +162,11 @@ const TVKaraokeLyricLine = ({
     letterSpacing: 0,
     includeFontPadding: false,
   }
-  const unsungColor = isLight ? 'rgba(15,23,42,0.28)' : 'rgba(247,248,251,0.34)'
-  const sungColor = isLight ? '#0B0F19' : '#FFFFFF'
+  const unsungColor = palette.lyricIdleColor
+  const sungColor = palette.lyricActiveColor
   const sungShadowStyle: TextStyle = isLight
-    ? { textShadowColor: glowColor ?? 'rgba(37,99,235,0.16)', textShadowRadius: 8, textShadowOffset: { width: 0, height: 0 } }
-    : { textShadowColor: glowColor ?? 'rgba(138,173,255,0.52)', textShadowRadius: 18, textShadowOffset: { width: 0, height: 0 } }
+    ? { textShadowColor: glowColor ?? 'transparent', textShadowRadius: glowColor ? 8 : 0, textShadowOffset: { width: 0, height: 0 } }
+    : { textShadowColor: glowColor ?? palette.lyricTranslationColor, textShadowRadius: 18, textShadowOffset: { width: 0, height: 0 } }
 
   if (!tokens.length) {
     return (
