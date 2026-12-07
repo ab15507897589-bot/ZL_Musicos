@@ -22,6 +22,7 @@ import { getListDetail as getSonglistDetail, getListDetailAll as getSonglistDeta
 import { extractPrimarySingerName, getTVAlbumDetail } from '@/core/tvSinger'
 import { getTVUserListCovers, saveTVUserListCover } from '@/core/tvListCovers'
 import { recordTVSonglistHistory } from '@/core/tvSonglistHistory'
+import { RECORD_THROTTLE_MS, resolveSonglistHistoryPayload, shouldSkipByThrottle } from './songlistHistoryTrack'
 import { addListMusics, createUserList, getListMusics, removeListMusics, setTempList } from '@/core/list'
 import { useMyList } from '@/store/list/hook'
 import { useSettingValue } from '@/store/setting/hook'
@@ -104,6 +105,11 @@ function TVDetail({ componentId, payload }: Props) {
   const queueFocusRefresh = useTVFocusRefresh()
   const mountedRef = useRef(true)
   const playingGuardRef = useRef(false)
+  // detailMeta 异步补齐（封面/播放量）后会换引用；recordPlayedSonglist 若依赖它，
+  // handlePlayAll / handleSingleAppend 的引用也会跟着重建。改走 ref 读当前值。
+  const detailMetaRef = useRef(detailMeta)
+  detailMetaRef.current = detailMeta
+  const lastRecordedRef = useRef<{ key: string, at: number }>({ key: '', at: 0 })
   const notifiedRowNodes = useRef<FocusRefMap>({})
   const notifiedRetryNodeRef = useRef<FocusNode>(null)
   const notifiedLoadMoreNodeRef = useRef<FocusNode>(null)
@@ -369,17 +375,26 @@ function TVDetail({ componentId, payload }: Props) {
   const recordPlayedSonglist = useCallback(() => {
     if (payload.type !== 'songlist') return
     if (payload.from !== 'home' && payload.from !== 'search') return
-    const cover = detailMeta.cover ?? payload.songlist.img ?? null
-    const author = detailMeta.author || payload.songlist.author || undefined
-    void recordTVSonglistHistory({
+    // 节流（P6 审查修）：媒体键反复播放/暂停、或「播放全部 → 返回 → 再播」会让这函数被高频调用，
+    // 每次都是一次全量写盘 + 广播 + MyList 整表重渲染。
+    // playedAt 的语义是「最近一次播放」，60s 内刷新没有意义，所以同 key 60s 内只写一次。
+    const meta = detailMetaRef.current
+    const entry = resolveSonglistHistoryPayload({
+      from: payload.from,
       id: payload.id,
       source: payload.source,
       name: payload.title || payload.songlist.name,
-      author,
-      cover,
-      playCount: detailMeta.playCount || payload.songlist.play_count || undefined,
-    }).catch(() => { })
-  }, [detailMeta.author, detailMeta.cover, detailMeta.playCount, payload])
+      author: meta.author || payload.songlist.author,
+      cover: meta.cover ?? payload.songlist.img,
+      playCount: meta.playCount || payload.songlist.play_count,
+    })
+    if (!entry) return
+    const throttleKey = `${entry.source}__${entry.id}`
+    const now = Date.now()
+    if (shouldSkipByThrottle(lastRecordedRef.current, throttleKey, now, RECORD_THROTTLE_MS)) return
+    lastRecordedRef.current = { key: throttleKey, at: now }
+    void recordTVSonglistHistory(entry).catch(() => { })
+  }, [payload])
 
   // 「播放全部」或长按「从此首起播全部」：将整张歌单/榜单装入播放列表并开始播放
   const handlePlayAll = async(index = 0) => {
