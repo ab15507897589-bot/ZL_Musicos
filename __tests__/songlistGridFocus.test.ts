@@ -49,16 +49,27 @@ test('歌单网格（P6）：越界 index 被夹到合法范围', () => {
 })
 
 test('歌单网格（P6）：句柄齐全时翻译成真实 nextFocus 值', () => {
-  const handles: Record<number, number> = { 0: 100, 1: 101, 2: 102, 3: 103, 4: 104 }
+  const handles: Record<number, number> = { 0: 100, 1: 101, 2: 102, 3: 103, 4: 104, 5: 105 }
+  // 3 列共 6 张：0 1 2 / 3 4 5 —— index 4 是第 2 行第 2 列
   const props = buildGridFocusProps({
     neighbors: resolveGridNeighbors({ index: 4, total: 6, cols: 3 }),
     getLocalHandle: (i) => handles[i] ?? null,
     selfHandle: 104,
   })
-  eq(props.nextFocusUp, 101)
+  eq(props.nextFocusUp, 101, '上邻 = 第 1 行第 2 列')
   eq(props.nextFocusLeft, 103)
-  eq(props.nextFocusRight, 104, '行尾右键自指＝硬边界')
-  eq(props.nextFocusDown, 104, '下邻缺句柄时退回自指')
+  eq(props.nextFocusRight, 105, '不是行尾（4%3=1），右邻是 5')
+  eq(props.nextFocusDown, 104, '已在末行（row 1 = lastRow），下面没有行 → 自指')
+})
+
+test('歌单网格（P6）：真行尾的右键才自指', () => {
+  const handles: Record<number, number> = { 0: 100, 1: 101, 2: 102 }
+  const props = buildGridFocusProps({
+    neighbors: resolveGridNeighbors({ index: 2, total: 3, cols: 3 }),
+    getLocalHandle: (i) => handles[i] ?? null,
+    selfHandle: 102,
+  })
+  eq(props.nextFocusRight, 102, '行尾本来就没邻居 → 自指是正确的硬边界')
 })
 
 test('歌单网格（P6）：行首按左交给 edgeLeft（左栏按钮），拿不到就自指', () => {
