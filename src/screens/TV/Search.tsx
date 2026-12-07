@@ -10,6 +10,8 @@ import TVGlassPanel from '@/components/TV/TVGlassPanel'
 import TVSearchKeyboard from '@/components/TV/TVSearchKeyboard'
 import Focusable from '@/components/TV/Focusable'
 import { showTVDialog, isTVDialogVisible, type TVDialogButtonConfig } from '@/components/TV/TVDialog'
+import { recordTVSonglistHistory } from '@/core/tvSonglistHistory'
+import { resolveSonglistHistoryPayload } from './songlistHistoryTrack'
 import { tvColors, tvFont, tvSize, tvTokens } from '@/theme/tv'
 import { useTVTheme } from '@/theme/tvTheme'
 import { search } from '@/core/search/music'
@@ -1211,6 +1213,18 @@ function TVSearch({
       const snapshot = [...detail.list]
       await setTempList(listId, snapshot)
       await playList(LIST_IDS.TEMP, 0)
+      // P6 审查修：搜索页「播放全部」不经 Detail，原来这里漏埋点 → 从搜索播过的歌单不进历史。
+      // 判据与 Detail 共用一份（resolveSonglistHistoryPayload），from 固定 'search'。
+      const historyEntry = resolveSonglistHistoryPayload({
+        from: 'search',
+        id: item.id,
+        source: item.source,
+        name: item.name,
+        author: item.author,
+        cover: item.img,
+        playCount: item.play_count,
+      })
+      if (historyEntry) void recordTVSonglistHistory(historyEntry).catch(() => { })
       pushTVPlayerScreen(componentId)
       void getSonglistDetailAll(item.source, item.id).then(async(fullList) => {
         if (fullList.length > snapshot.length && listState.tempListMeta.id === listId) {
