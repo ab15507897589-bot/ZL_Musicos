@@ -37,7 +37,7 @@ import { dot, tvText } from './labels'
 import { getPlayModeName, normalizeMusicInfo } from './utils'
 import { resolvePlayerSourceLabel } from './tvPreferences'
 import { getFullscreenLyricMetrics, resolveTVFullscreenLyricSize, stepTVFullscreenLyricSize } from './fullscreenLyricScale'
-import { QUALITY_OPTIONS, qualityLabel, resolveNowPlayingQualityLabel } from './playerQuality'
+import { QUALITY_OPTIONS, hasQualityInfo, qualityLabel, resolveNowPlayingQualityLabel } from './playerQuality'
 import { isDisplayLyric } from './lyricFilter'
 import { buildLyricWindow } from './playerLyrics'
 import { buildAuroraPalette } from './playerAurora'
@@ -99,13 +99,23 @@ function TVPlayer({ componentId }: { componentId: string }) {
   const queueList = useTVFetchedMusicList()
   const myLists = useMyList()
   // P6：收藏态与「这首歌此刻的音质」。收藏判据用歌曲 id（收藏列表按「最前」插入会整体位移）
-  const [loved, setLoved] = useState(false)
-  const lovedRef = useRef(false)
+  // null = 还没同步到（首帧）：此时按钮显示「…」且不响应 OK —— 否则会把「已收藏」判成未收藏，
+  // 按 OK 实际执行的是「重复添加」而不是用户想要的「取消」。
+  const [loved, setLoved] = useState<boolean | null>(null)
+  const lovedRef = useRef<boolean | null>(null)
   lovedRef.current = loved
+  const musicInfoRef = useRef(musicInfo)
+  musicInfoRef.current = musicInfo
   const preferredQuality = useSettingValue('player.playQuality')
   const currentQualityLabel = useMemo(() => {
-    const meta = (playMusicInfo.musicInfo as LX.Music.MusicInfoOnline | null | undefined)?.meta
-    return resolveNowPlayingQualityLabel({ preferred: preferredQuality ?? '128k', qualitys: meta?.qualitys })
+    const rawMeta = playMusicInfo.musicInfo as LX.Music.MusicInfoOnline | null | undefined
+    return resolveNowPlayingQualityLabel({
+      preferred: preferredQuality ?? '128k',
+      qualitys: rawMeta?.meta?.qualitys,
+      // 源申报支持的档位：getPlayQuality 要求源也支持该档，否则会降档。
+      // 不传这里会让按钮报出实际拿不到的档位。
+      supported: rawMeta?.source ? (global.lx.qualityList?.[rawMeta.source] ?? null) : null,
+    })
   }, [playMusicInfo.musicInfo, preferredQuality])
   const queueSourceName = myLists.find(l => l.id === listState.tempListMeta.id)?.name ?? null
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(false)
@@ -319,6 +329,8 @@ function TVPlayer({ componentId }: { componentId: string }) {
    */
   useEffect(() => {
     let alive = true
+    // 换歌先回到「未知」，避免上一首的收藏结论在下一首的首帧被当成真值
+    setLoved(null)
     const sync = async() => {
       const id = musicInfo.id
       if (!id) {
@@ -346,15 +358,22 @@ function TVPlayer({ componentId }: { componentId: string }) {
   const handleToggleFavorite = useCallback(() => {
     revealControls()
     const raw = playMusicInfo.musicInfo as LX.Music.MusicInfo | null | undefined
-    if (!musicInfo.id || !raw) return
-    const willLove = !lovedRef.current
+    const requestId = musicInfo.id
+    if (!requestId || !raw) return
+    // 收藏态还没同步到：不猜，直接忽略这一次按键（否则语义会反，变成「重复添加」）
+    const current = lovedRef.current
+    if (current === null) return
+    const willLove = !current
     // 先动 UI：遥控器按下必须有立即反馈；落库失败再回滚并弹窗
     setLoved(willLove)
     const task = willLove
       ? addListMusics(LIST_IDS.LOVE, [raw], 'top')
-      : removeListMusics(LIST_IDS.LOVE, [musicInfo.id])
+      : removeListMusics(LIST_IDS.LOVE, [requestId])
     void task.catch(() => {
-      setLoved(!willLove)
+      // 在途期间可能已经切歌：失败回滚绝不能把上一首的结论盖到新歌头上
+      // （那样新歌会显示上一首的相反状态，而且没有任何事件会再纠正它）
+      if (musicInfoRef.current.id !== requestId) return
+      setLoved(current)
       showTVDialog({
         title: tvText.favoriteFailed,
         message: willLove ? '没能写入「我的收藏」，请稍后重试。' : '没能从「我的收藏」移除，请稍后重试。',
@@ -409,13 +428,13 @@ function TVPlayer({ componentId }: { componentId: string }) {
 
   // 控制栏焦点链（P7-b）：按可见按钮数组生成相邻关系，替代逐条硬编码 nextFocus*
   // 音质信息在 playMusicInfo.musicInfo.meta.qualitys（playerState.musicInfo 不带 meta）
-  const hasQualityInfo = useMemo(() => {
+  const hasQualityInfoValue = useMemo(() => {
     const meta = (playMusicInfo.musicInfo as LX.Music.MusicInfoOnline | null | undefined)?.meta
-    return Array.isArray(meta?.qualitys) && meta.qualitys.length > 0
+    return hasQualityInfo(meta?.qualitys)
   }, [playMusicInfo.musicInfo])
   const controlIds = useMemo<PlayerControlId[]>(() => resolveVisibleControls({
     hasMusic: !!musicInfo.id,
-    hasQuality: hasQualityInfo,
+    hasQuality: hasQualityInfoValue,
   }), [musicInfo.id, hasQualityInfo])
   const controlNeighbors = useMemo(() => buildControlNeighbors(controlIds), [controlIds])
   const controlFocusProps = useCallback((id: PlayerControlId) => {
@@ -798,7 +817,8 @@ function TVPlayer({ componentId }: { componentId: string }) {
                     return <TVRoundControl key={id} ref={nextFocus.ref as any} label={tvText.controlNext} iconName="nextMusic" light={isLightTheme} size={appleLayout.controlSmall} onPress={() => { revealControls(); void playNext() }} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlNext} {...neighbors} />
                   case 'favorite':
                     // P6：收藏钮用文字符号（icoMoon 的 love 只有实心一种，区分不出未收藏态）
-                    return <TVRoundControl key={id} ref={favoriteFocus.ref as any} label={loved ? '♥' : '♡'} light={isLightTheme} size={appleLayout.controlSmall} onPress={handleToggleFavorite} onTVFocusChange={handleControlFocusChange} accessibilityLabel={loved ? tvText.controlFavorited : tvText.controlFavorite} textStyle={{ color: loved ? '#FF5B5B' : undefined }} {...neighbors} />
+                    // loved === null 表示还没同步到，显示「…」而不是给一个可能反的结论
+                    return <TVRoundControl key={id} ref={favoriteFocus.ref as any} label={loved === null ? '…' : (loved ? '♥' : '♡')} light={isLightTheme} size={appleLayout.controlSmall} onPress={handleToggleFavorite} onTVFocusChange={handleControlFocusChange} accessibilityLabel={loved ? tvText.controlFavorited : tvText.controlFavorite} textStyle={{ color: loved ? '#FF5B5B' : undefined }} {...neighbors} />
                   case 'quality':
                     return <TVRoundControl key={id} ref={qualityFocus.ref as any} label={currentQualityLabel} light={isLightTheme} size={appleLayout.controlSmall} onPress={handleOpenQualityPicker} onTVFocusChange={handleControlFocusChange} accessibilityLabel={tvText.controlQuality} textStyle={{ fontSize: Math.max(11, Math.round(appleLayout.controlSmall * 0.30)) }} {...neighbors} />
                   case 'queue':
