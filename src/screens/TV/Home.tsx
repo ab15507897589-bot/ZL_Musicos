@@ -138,8 +138,15 @@ function TVHome({ componentId }: { componentId: string }) {
   // 供「聚焦即滚动」把焦点卡片所在整排露出来（与 MyList 同款做法，不再有 hero 锚点计算）
   const rightGridTopRef = useRef(0)
   const rightCardBoxes = useRef<Record<string, { y: number, height: number }>>({})
+  // 列数与卡片宽度必须同源：列数按 minCardW 估算、卡片却用固定宽度的话，
+  // 两者步进不同，某个容器宽度区间会算多一列 → 上下键按错的列映射斜跳。
+  // 所以这里把算出的真实宽度回灌给卡片（与 MyList 的 gridCardWidth 同款）。
   const [songlistCols, setSonglistCols] = useState(3)
+  const [songlistCardWidth, setSonglistCardWidth] = useState(tvSize(226))
   const playerEntryFocus = useTVFocusRef()
+  // 顶栏插槽句柄必须走 state：ref 在首帧为空，而插槽挂载本身不会让 Home 重渲染，
+  // 渲染期现取可能一直拿到 undefined，最右 Tab 的右键就退化成自指（硬边界）。
+  const [playerEntryHandle, setPlayerEntryHandle] = useState<number | undefined>(undefined)
   const scrollYRef = useRef(0)
   const viewportHRef = useRef(0)
   const mountedRef = useRef(true)
@@ -592,7 +599,20 @@ function TVHome({ componentId }: { componentId: string }) {
     return callback
   }
   const getActiveTabHandle = () => (activeTabFocus.current ? findNodeHandle(activeTabFocus.current) : null)
+  // 顶栏最右「播放页」入口按 ← 应落到视觉紧邻的最后一个 Tab，而不是当前激活 Tab
+  // （指向激活 Tab 时会横穿整条 Tab 栏，还会触发 140ms 焦点切页防抖，整页被切走）
+  const getLastTabHandle = () => {
+    const lastId = tabs[tabs.length - 1]?.id
+    const node = lastId ? tabRefsMap.current[lastId] : null
+    return node ? findNodeHandle(node) : null
+  }
   const getCardHandle = (key?: string | null) => (key && cardRefs.current[key] ? findNodeHandle(cardRefs.current[key]) : null)
+  // ref 回调必须保持稳定引用（每次渲染新建箭头函数会 detach/attach，进而 setState 循环）
+  const bindPlayerEntryRef = useCallback((node: FocusNode) => {
+    playerEntryFocus.ref.current = node as any
+    const handle = node ? (findNodeHandle(node) ?? undefined) : undefined
+    setPlayerEntryHandle(prev => (prev === handle ? prev : handle))
+  }, [playerEntryFocus.ref])
   /**
    * 右栏「聚焦即滚动」：把焦点卡片所在的【整排】露出来。
    *
@@ -657,9 +677,9 @@ function TVHome({ componentId }: { componentId: string }) {
 
   // P6 推荐页派生值
   const songlistKeyOf = (item: ListInfoItem) => `songlist_${item.source}_${item.id}`
-  const panelPrimaryHandle = playFocus.getNodeHandle() ?? undefined
+  // 面板主按钮句柄统一来自 onPrimaryReady 上报的 contentPrimaryHandle（单一来源）
+  const panelPrimaryHandle = contentPrimaryHandle
   const firstSonglistHandle = songlists.length ? (getCardHandle(songlistKeyOf(songlists[0])) ?? undefined) : undefined
-  const playerEntryHandle = playerEntryFocus.getNodeHandle() ?? undefined
 
   /**
    * 右栏歌单卡的卡内导航。
@@ -717,12 +737,12 @@ function TVHome({ componentId }: { componentId: string }) {
           rightEdgeHandle={playerEntryHandle}
           trailing={(
             <TVButton
-              ref={playerEntryFocus.ref as any}
+              ref={bindPlayerEntryRef as any}
               label={tvText.openPlayer}
               tone="dark"
               onPress={() => { pushTVPlayerScreen(componentId) }}
               nextFocusUp={playerEntryHandle}
-              nextFocusLeft={getActiveTabHandle() ?? playerEntryHandle}
+              nextFocusLeft={getLastTabHandle() ?? getActiveTabHandle() ?? playerEntryHandle}
               nextFocusRight={playerEntryHandle}
               nextFocusDown={firstSonglistHandle ?? panelPrimaryHandle ?? playerEntryHandle}
             />
@@ -772,8 +792,10 @@ function TVHome({ componentId }: { componentId: string }) {
                     const usableW = Math.max(0, event.nativeEvent.layout.width - 2)
                     const minCardW = tvSize(188)
                     const gap = tvSize(18)
-                    const nextCols = Math.max(2, Math.floor((usableW + gap) / (minCardW + gap)))
+                    const nextCols = Math.max(1, Math.floor((usableW + gap) / (minCardW + gap)))
+                    const nextWidth = Math.max(120, Math.floor((usableW - gap * (nextCols - 1)) / nextCols))
                     setSonglistCols(prev => (prev === nextCols ? prev : nextCols))
+                    setSonglistCardWidth(prev => (Math.abs(prev - nextWidth) <= 1 ? prev : nextWidth))
                   }}
                 >
                   {songlists.map((item, index) => {
@@ -787,6 +809,7 @@ function TVHome({ componentId }: { componentId: string }) {
                         meta={item.play_count ? item.play_count : tvText.openSonglist}
                         image={item.img}
                         size="medium"
+                        cardWidth={songlistCardWidth}
                         tint={index % 2 ? tvColors.purple : tvColors.primary}
                         onPress={() => { openSonglist(item) }}
                         onFocus={() => { revealSonglistRow(key) }}
@@ -891,7 +914,7 @@ const styles: Record<string, ViewStyle | any> = {
   screenRoot: { flex: 1 },
   // P6 推荐页：左播放器 38% / 右歌单 62%
   homeRow: { flex: 1, flexDirection: 'row', gap: tvSize(22) },
-  homeLeft: { width: '38%', minWidth: tvSize(320) },
+  homeLeft: { width: '38%', minWidth: tvSize(260) },
   homeRight: { flex: 1, minWidth: 0 },
   homeRightHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: tvSize(12) },
   homeRightHint: { marginTop: tvSize(6), marginBottom: tvSize(12) },
