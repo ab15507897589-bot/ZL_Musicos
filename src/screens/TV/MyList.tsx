@@ -24,6 +24,7 @@ import { LIST_IDS } from '@/config/constant'
 import { usePlayerMusicInfo } from '@/store/player/hook'
 import { pushTVDetailScreen, pushTVPlayerScreen, pushTVRenameScreen } from '@/navigation/navigation'
 import { useTVFocusRef } from '@/components/TV/useTVFocusRef'
+import { focusTVTargetByRef } from '@/components/TV/tvFocusManager'
 import { useTVFocusRefresh } from '@/components/TV/useTVFocusRefresh'
 import { useTVNavigationBack } from '@/utils/hooks/useTVNavigationBack'
 import { useTVRemoteActions } from '@/utils/hooks/useTVRemoteActions'
@@ -157,7 +158,9 @@ function TVMyList({
   // P6：两行各一个面板，各自记录「面板顶在滚动内容坐标系里的 y」
   const panelTopsRef = useRef<{ mine: number, history: number }>({ mine: 0, history: 0 })
   const cardBoxes = useRef<Record<string, { y: number, height: number, panel: 'mine' | 'history' }>>({})
-  const [gridCols, setGridCols] = useState(4)
+  // 未测量前用 null 表示「列数未知」：此时不猜测列数（猜 4 列会让上下键按错的列映射斜跳），
+  // 跨行交给引擎几何兜底，测量回来后立刻切换成真实列数。
+  const [gridCols, setGridCols] = useState<number | null>(null)
   const [gridCardWidth, setGridCardWidth] = useState(tvSize(226))
 
   const recordCardBox = (key: string, panel: 'mine' | 'history', y: number, height: number) => {
@@ -215,7 +218,10 @@ function TVMyList({
    * - 第一行按上 → 顶栏 Tab；行首按左 / 行尾按右由引擎兜底（不传 edge 时自指）
    */
   const rowFocusProps = (keys: string[], indexInRow: number, row: 'mine' | 'history') => {
-    const neighbors = resolveGridNeighbors({ index: indexInRow, total: keys.length, cols: gridCols })
+    // 列数未测量（null）：不猜列数，等价于「单行」，上下全部走 crossRow*/edgeUp 兜底。
+    // 猜一个数会让上下键按错误的列映射斜跳；不猜最多是暂时要按两下。
+    const cols = gridCols ?? Math.max(1, keys.length)
+    const neighbors = resolveGridNeighbors({ index: indexInRow, total: keys.length, cols })
     const key = keys[indexInRow]
     const otherKeys = row === 'mine' ? historyKeys : mineKeys
     const otherHandle = otherKeys.length
@@ -225,8 +231,10 @@ function TVMyList({
       neighbors,
       getLocalHandle: (i) => getCardHandle(keys[i]),
       selfHandle: getCardHandle(key),
-      crossRowDown: row === 'mine' ? otherHandle : null,
+      crossRowDown: row === 'mine' && otherKeys.length ? otherHandle : null,
       crossRowUp: row === 'history' ? otherHandle : null,
+      // 首行按上 → 顶栏当前 Tab。旧实现有这条，拆两行时被漏掉，导致首排按上撞硬边界原地不动。
+      edgeUp: getActiveTabHandle(),
       edgeLeft: null,
       edgeRight: null,
     })
@@ -329,7 +337,14 @@ function TVMyList({
     })
   }
 
-  // 长按历史卡 → 从历史移除（只动历史列表，不动平台歌单）
+  /**
+   * 长按历史卡 → 从历史移除（只动历史列表，不动平台歌单）。
+   *
+   * 删除后必须**显式回焦**：卡片卸载会 unregisterTVFocusTarget，把引擎的 activeTargetId 清空；
+   * 下一次按键只能 measured.find(preferred) ?? measured[0] —— 落到作用域内最先注册的目标（顶栏），
+   * 用户观感是「删完一张，光标跳回页面顶部」。
+   * 目标选择：优先删掉位置上的下一张（保持浏览连续性），没有了回退到「我的收藏」常驻卡。
+   */
   const handleHistoryLongPress = useCallback((item: TVSonglistHistoryItem) => {
     debugLog(`长按移除历史歌单: ${item.name}`)
     showTVDialog({
@@ -341,11 +356,26 @@ function TVMyList({
           label: tvText.historyRemove,
           tone: 'danger',
           autoFocus: true,
-          onPress: () => { void removeTVSonglistHistory({ id: item.id, source: item.source }).catch(() => { }) },
+          onPress: () => {
+            const removedKey = `hist_${songlistHistoryKey(item)}`
+            const removedIndex = historyKeys.indexOf(removedKey)
+            void removeTVSonglistHistory({ id: item.id, source: item.source })
+              .then(next => {
+                const nextKeys = next.map(it => `hist_${songlistHistoryKey(it)}`)
+                const targetKey = nextKeys.length
+                  ? nextKeys[Math.min(removedIndex < 0 ? 0 : removedIndex, nextKeys.length - 1)]
+                  : 'mylist_love'
+                requestAnimationFrame(() => {
+                  const target = cardRefs.current[targetKey] ?? cardRefs.current['mylist_love']
+                  if (target) void focusTVTargetByRef(target)
+                })
+              })
+              .catch(() => { })
+          },
         },
       ],
     })
-  }, [])
+  }, [historyKeys])
 
   const hasLists = userSonglists.length > 0
   const hasHistory = historyItems.length > 0
