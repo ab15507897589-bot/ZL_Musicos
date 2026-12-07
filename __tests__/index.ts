@@ -28,6 +28,8 @@ import './tvSonglistHistory.test'
 import './songlistGridFocus.test'
 import './playerQuality.test'
 import './p6Regression.test'
+import './p6FocusRegression.test'
+import './p6TrackRegression.test'
 
 void run()
 
