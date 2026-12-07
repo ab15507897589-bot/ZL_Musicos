@@ -66,9 +66,16 @@ export const resolveGridNeighbors = ({ index, total, cols }: GridNeighborOptions
 /**
  * 把「行内邻居」翻译成实际要传给卡片的 nextFocus* 值。
  *
- * 关键约定：**同列跨行要能真跨**。传入行内邻居为 null 时，优先用外部提供的
- * crossRowDown / crossRowUp（另一行同列的句柄）兜底，再退回自指（硬边界）。
- * 这样「第一行按 ↓ 落到第二行」不是靠引擎几何猜，而是显式指定。
+ * 三种情况的处理**必须分开**（这是本轮修缺陷的核心）：
+ *
+ * 1. 邻居存在、句柄也拿到了 → 传该句柄。
+ * 2. 邻居存在、但句柄拿不到（相邻卡还没挂载 / 刚被裁掉）→ **不传（undefined）**，
+ *    交回引擎按几何算法兜底。绝不能传 `selfHandle`：引擎把
+ *    `nextFocus* === 自身句柄` 判成硬边界并加 400ms 冷却，用户按键就像没反应。
+ * 3. 邻居本来就不存在（行首/行尾/首行按上）→ 走 crossRow* / edge* 兜底；
+ *    还是没有则自指（这是**真的**没有去处，自指语义正确）。
+ *
+ * 首帧 ref 全为空时走情况 2 与 3 的组合，因此不会出现「冷启动头两帧按上不去」。
  */
 export const buildGridFocusProps = (options: {
   neighbors: GridNeighborIndexes
@@ -80,24 +87,45 @@ export const buildGridFocusProps = (options: {
   crossRowDown?: number | null
   /** 第二行按上要去的另一行同列句柄（没有则不传） */
   crossRowUp?: number | null
-  /** 行首按左 / 行尾按右 要去的目标（如顶栏 Tab 句柄）；不传则自指 */
+  /** 首行按上要去的目标（顶栏 Tab）；不传则自指 */
+  edgeUp?: number | null
+  /** 行首按左要去的目标（如另一栏的按钮）；不传则自指 */
   edgeLeft?: number | null
+  /** 行尾按右要去的目标；不传则自指 */
   edgeRight?: number | null
 }): { nextFocusUp?: number, nextFocusDown?: number, nextFocusLeft?: number, nextFocusRight?: number } => {
   const { neighbors, getLocalHandle, selfHandle } = options
   const pick = (value: number | null | undefined): number | undefined => (
     typeof value === 'number' && value > 0 ? value : undefined
   )
-  const upHandle = neighbors.up != null ? getLocalHandle(neighbors.up) : null
-  const downHandle = neighbors.down != null ? getLocalHandle(neighbors.down) : null
-  const leftHandle = neighbors.left != null ? getLocalHandle(neighbors.left) : null
-  const rightHandle = neighbors.right != null ? getLocalHandle(neighbors.right) : null
+  const self = pick(selfHandle)
+
+  /**
+   * 一个方向的计算：
+   * @param neighborIndex 行内邻居下标（null = 该方向没有邻居）
+   * @param fallbacks 邻居不存在时依次尝试的兜底句柄
+   */
+  const resolveDir = (
+    neighborIndex: number | null,
+    fallbacks: Array<number | null | undefined>,
+  ): number | undefined => {
+    if (neighborIndex != null) {
+      const handle = getLocalHandle(neighborIndex)
+      // 情况 2：邻居在但没挂载 → 交给引擎，绝不退化成自指
+      return pick(handle)
+    }
+    // 情况 3：本来就没有邻居 → 兜底链
+    for (const candidate of fallbacks) {
+      const handle = pick(candidate)
+      if (handle != null) return handle
+    }
+    return self
+  }
 
   return {
-    // 自指语义 = 引擎认的硬边界，比不传（交给几何算法）更可控
-    nextFocusUp: pick(upHandle) ?? pick(options.crossRowUp) ?? pick(selfHandle),
-    nextFocusDown: pick(downHandle) ?? pick(options.crossRowDown) ?? pick(selfHandle),
-    nextFocusLeft: pick(leftHandle) ?? pick(options.edgeLeft) ?? pick(selfHandle),
-    nextFocusRight: pick(rightHandle) ?? pick(options.edgeRight) ?? pick(selfHandle),
+    nextFocusUp: resolveDir(neighbors.up, [options.crossRowUp, options.edgeUp]),
+    nextFocusDown: resolveDir(neighbors.down, [options.crossRowDown]),
+    nextFocusLeft: resolveDir(neighbors.left, [options.edgeLeft]),
+    nextFocusRight: resolveDir(neighbors.right, [options.edgeRight]),
   }
 }
