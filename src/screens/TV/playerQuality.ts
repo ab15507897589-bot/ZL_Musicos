@@ -14,6 +14,14 @@ export const QUALITY_OPTIONS: ReadonlyArray<{ q: LX.Quality, label: string, shor
   { q: 'flac24bit', label: 'Hi-Res · FLAC 24bit', short: 'Hi-Res' },
 ]
 
+/**
+ * 核心取链真正会「往上要」的档位（与 core/music/utils.ts 的 TRY_QUALITYS_LIST 必须一致）。
+ *
+ * getPlayQuality 的真实行为是：preferred 不在这三个里 → 一律 128k，压根不看 meta.qualitys。
+ * 播放页要显示「此刻档位」就必须照抄这条判据，否则会出现「按钮报无损、实际 128k」。
+ */
+export const TRY_QUALITYS_LIST: ReadonlyArray<LX.Quality> = ['flac24bit', 'flac', '320k']
+
 export const qualityLabel = (q: LX.Quality): string => QUALITY_OPTIONS.find(o => o.q == q)?.label ?? q
 
 export const qualityShortLabel = (q: LX.Quality): string => QUALITY_OPTIONS.find(o => o.q == q)?.short ?? q
@@ -33,34 +41,43 @@ export const getMaxSupportedQuality = (qualityList?: LX.QualityList | null): LX.
 }
 
 /**
- * 播放页音质钮要显示的短标签。
+ * 播放页音质钮要显示的短标签 —— **与 getPlayQuality 同构**，不许有升档分支。
  *
- * 注意区分两件事：
- * - `player.playQuality` 是**首选/上限**（用户在设置里选的档位）；
- * - 当前这首歌实际拿到的码率是 `musicInfo.meta.qualitys` 里与上限匹配的那档。
- * 播放页按钮要显示「这首歌此刻的档位」，没有 qualitys 信息（本地音频）时退回首选档。
+ * 真实取链逻辑（core/music/utils.ts getPlayQuality）：
+ *   1. preferred 不在 TRY_QUALITYS_LIST 里 → 直接 128k（默认设置 '128k' 就走这条）
+ *   2. 否则从 preferred 往下逐档找，要求「这首歌申报了该档」且「音源也申报支持该档」
+ *   3. 全都找不到 → 128k
+ *
+ * 这三条必须一对一照抄，否则按钮显示的档位和实际请求的不是同一个。
+ * 之前这里写了升档分支（preferredRank+1 往上找）、也没看源支持，结果默认配置下
+ * 「歌只申报 320k/flac」时按钮报「高清/无损」，实际播放 128k —— 用户以为设置生效了。
+ *
+ * @param preferred player.playQuality（用户在设置里选的首选/上限）
+ * @param qualitys 这首歌的 meta.qualitys（null/空 = 本地音频，无档位概念）
+ * @param supported 该音源申报支持的档位 global.lx.qualityList[musicSource]
  */
 export const resolveNowPlayingQualityLabel = (params: {
   preferred: LX.Quality
   qualitys?: ReadonlyArray<{ type: LX.Quality }> | null
+  supported?: ReadonlyArray<LX.Quality> | null
 }): string => {
-  const { preferred, qualitys } = params
-  if (!qualitys || !qualitys.length) return qualityShortLabel(preferred)
-  const preferredRank = QUALITY_OPTIONS.findIndex(o => o.q === preferred)
-  // 从上限往下找第一个这首歌真有的档（和 getPlayQuality 的降档方向一致）
-  const candidates = qualitys.map(item => item.type)
-  if (preferredRank >= 0) {
-    for (let i = preferredRank; i >= 0; i--) {
-      const q = QUALITY_OPTIONS[i].q
-      if (candidates.includes(q)) return qualityShortLabel(q)
-    }
-    // 上限比这首歌最低档还低：直接报它的最低档
-    for (let i = preferredRank + 1; i < QUALITY_OPTIONS.length; i++) {
-      const q = QUALITY_OPTIONS[i].q
-      if (candidates.includes(q)) return qualityShortLabel(q)
-    }
+  const { preferred, qualitys, supported } = params
+  // 本地音频没有 qualitys：只能报首选档（但首选档若不在 TRY 列表，实际也是 128k）
+  if (!qualitys || !qualitys.length) {
+    return qualityShortLabel(TRY_QUALITYS_LIST.includes(preferred) ? preferred : '128k')
   }
-  return qualityShortLabel(candidates[0])
+  const preferredRank = TRY_QUALITYS_LIST.indexOf(preferred)
+  if (preferredRank < 0) return qualityShortLabel('128k')
+
+  const trackHas = new Set(qualitys.map(item => item.type))
+  const sourceSupports = supported && supported.length ? new Set(supported) : null
+  for (let i = preferredRank; i < TRY_QUALITYS_LIST.length; i++) {
+    const q = TRY_QUALITYS_LIST[i]
+    if (!trackHas.has(q)) continue
+    if (sourceSupports && !sourceSupports.has(q)) continue
+    return qualityShortLabel(q)
+  }
+  return qualityShortLabel('128k')
 }
 
 /** 这首歌是否有音质信息（决定播放页是否渲染音质钮） */
