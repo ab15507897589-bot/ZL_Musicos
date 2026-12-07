@@ -77,20 +77,33 @@ const TVHomePlayerPanel = ({
   )
 
   /**
-   * 按钮行相邻关系：i-1 / i+1，两端自指。
+   * 按钮行相邻关系：行内 i-1 / i+1，两端与首尾走外部接线。
    *
-   * 句柄每次渲染现取（`getNodeHandle()`）：首帧 ref 还没挂载，拿不到就不传，
-   * 让引擎按几何兜底，绝不传一个错的句柄导致焦点飞走（P7-b 的教训）。
+   * **关键区分（P6 审查修）**：必须分清「本来就没有邻居」和「邻居在但句柄还没挂载」。
+   * - 行首按左 / 行尾按右 / 每个按钮按上：本来该去别处 → 找不到外部句柄时**自指**
+   *   （引擎把 `nextFocus* === 自身句柄` 判为硬边界，语义正确：真的没有去处）。
+   * - 中间按钮的左右：邻居一定存在，句柄拿不到只是**还没挂载** → **不传（undefined）**，
+   *   交给引擎几何兜底。绝不能退化成自指 —— 那会变成硬边界，按左/右直接没反应。
+   *
+   * 旧实现一律 `?? self`，冷启动或刚切回首页的头 1~2 帧 ref 全空，
+   * 面板四个按钮左右上下全被锁成硬边界，用户按键「偶发失灵」。
    */
   const navProps = useCallback((index: number) => {
-    const self = refs[index].getNodeHandle() ?? undefined
-    const prevHandle = index > 0 ? (refs[index - 1].getNodeHandle() ?? undefined) : undefined
-    const nextHandle = index < refs.length - 1 ? (refs[index + 1].getNodeHandle() ?? undefined) : undefined
+    const pick = (handle: number | null | undefined): number | undefined => (
+      typeof handle === 'number' && handle > 0 ? handle : undefined
+    )
+    const self = pick(refs[index].getNodeHandle())
+    const prevHandle = index > 0 ? pick(refs[index - 1].getNodeHandle()) : undefined
+    const nextHandle = index < refs.length - 1 ? pick(refs[index + 1].getNodeHandle()) : undefined
+    const isFirst = index === 0
+    const isLast = index === refs.length - 1
     return {
-      nextFocusUp: nextFocusUp ?? self,
+      // 按上要回顶栏：拿不到顶栏句柄就自指（面板顶上确实没有东西可去）
+      nextFocusUp: pick(nextFocusUp) ?? self,
+      // 面板按钮行下面就是面板底边，自指正确
       nextFocusDown: self,
-      nextFocusLeft: prevHandle ?? self,
-      nextFocusRight: nextHandle ?? (index === refs.length - 1 ? (crossRightHandle ?? self) : self),
+      nextFocusLeft: isFirst ? self : prevHandle,
+      nextFocusRight: isLast ? (pick(crossRightHandle) ?? self) : nextHandle,
     }
   }, [crossRightHandle, nextFocusUp, refs])
 
